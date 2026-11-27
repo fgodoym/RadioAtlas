@@ -565,7 +565,7 @@ def main():
             render_ascii(screen, FA, ascii_builder, W, H, art_ch, cursor_on)
 
         pygame.display.flip()
-        clock.tick(30)
+        clock.tick(12)   # 27/11: 30→12 fps para liberar CPU durante la captura
 
     pygame.quit()
 

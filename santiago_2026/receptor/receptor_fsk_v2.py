@@ -37,9 +37,10 @@ class ArecordStream:
         self._bpb      = blocksize * channels * self._BYTES
         alsa_dev       = f'hw:{device},0' if isinstance(device, int) else str(device)
         self._proc     = _subprocess.Popen(
-            ['arecord', '-D', alsa_dev, '-f', 'S32_LE',
+            ['arecord', '-D', alsa_dev, '-f', 'S32_LE', '-B', '1000000',  # búfer 1 s: evita perder muestras si la CPU se atrasa (27/11)
+            
              '-r', str(samplerate), '-c', str(channels), '-t', 'raw'],
-            stdout=_subprocess.PIPE, stderr=_subprocess.DEVNULL)
+            stdout=_subprocess.PIPE, stderr=open("/tmp/arecord_receptor.log", "a"))  # overruns visibles (27/11)
     def read(self, frames):
         import numpy as _np
         need = frames * self.channels * self._BYTES
