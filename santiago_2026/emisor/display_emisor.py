@@ -182,7 +182,7 @@ def main():
 
     # Fuente terminal
     FONT_SIZE = max(12, H // 40)
-    F  = pygame.font.SysFont("monospace", FONT_SIZE)
+    F  = pygame.font.Font(None, FONT_SIZE)  # fuente interna fija 49x53 (27/11)
     cw = F.size("A")[0]
     ch = F.get_height() + 2
     cols = max(1, (W - 8) // cw)
@@ -191,7 +191,7 @@ def main():
 
     # Fuente ASCII txt
     ART_FONT_SIZE = max(8, H // 72)
-    FA     = pygame.font.SysFont("monospace", ART_FONT_SIZE)
+    FA     = pygame.font.Font(None, ART_FONT_SIZE)  # fuente interna fija 49x53 (27/11)
     art_cw = FA.size("A")[0]
     art_ch = FA.get_height()
     art_cols = max(1, W // art_cw)

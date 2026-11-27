@@ -421,16 +421,16 @@ def main():
     print(f"[display_receptor] resolución: {W}×{H}", flush=True)
 
     # Fuente terminal
-    FONT_SIZE = max(12, H // 42)
-    F   = pygame.font.SysFont("monospace", FONT_SIZE)
+    FONT_SIZE = max(12, H // 40)
+    F   = pygame.font.Font(None, FONT_SIZE)  # fuente interna fija = emisor 49x53 (27/11)
     cw  = F.size("A")[0]
     ch  = F.get_height() + 2
     cols = max(1, (W - 8) // cw)
     rows = max(1, (H - 8) // ch)
 
     # Fuente ASCII art (más pequeña)
-    ART_FONT_SIZE = max(7, H // 78)
-    FA    = pygame.font.SysFont("monospace", ART_FONT_SIZE)
+    ART_FONT_SIZE = max(8, H // 72)
+    FA    = pygame.font.Font(None, ART_FONT_SIZE)  # fuente interna fija = emisor 49x53 (27/11)
     art_ch = FA.get_height()
 
     # ── Cargar imágenes ASCII color ──────────────────────────────────────────
