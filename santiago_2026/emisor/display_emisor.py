@@ -295,7 +295,7 @@ def main():
             # ── TERMINAL ──────────────────────────────────────────────────────
             # Wrap líneas largas en vez de cortarlas
             wrapped = []
-            for line in _log_lines:
+            for line in _log_lines[-rows:]:   # 27/11: solo lo visible
                 if not line:
                     continue
                 while len(line) > cols:
