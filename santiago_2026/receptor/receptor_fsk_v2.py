@@ -618,9 +618,19 @@ def conectar_impresora():
 
 
 def imprimir(imagen):
+    # 27/11: la impresora a veces se desconecta y re-enumera por USB al abrirla
+    # (dmesg: USB disconnect + new device en el mismo segundo) → reintentar.
     if not IMPRIMIR_AUTOMATICAMENTE:
         log("IMPRESIÓN", "Omitida.")
         return
+    for intento in range(1, 4):
+        if _imprimir_una_vez(imagen, intento):
+            return
+        time.sleep(4)
+    log("IMPRESIÓN", "❌ Sin impresión tras 3 intentos.")
+
+
+def _imprimir_una_vez(imagen, intento):
     try:
         impresora = conectar_impresora()
         w, h = imagen.size
@@ -657,9 +667,11 @@ def imprimir(imagen):
             impresora.cut()
         impresora.close()
         w_f, h_f = img_final.size
-        log("IMPRESIÓN", f"✅ Impreso ({w_f}×{h_f} dots)")
+        log("IMPRESIÓN", f"✅ Impreso ({w_f}×{h_f} dots)" + (f" (intento {intento})" if intento > 1 else ""))
+        return True
     except Exception as e:
-        log("IMPRESIÓN", f"❌ Error: {e}")
+        log("IMPRESIÓN", f"❌ Error intento {intento}: {e}")
+        return False
 
 
 # =====================================================================
