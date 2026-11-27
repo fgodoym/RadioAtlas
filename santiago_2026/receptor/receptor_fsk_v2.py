@@ -109,7 +109,7 @@ LEN_MAX = 200                        # paquetes con LEN mayor se descartan (fals
 # cuando esté disponible). Índice 1 en sounddevice, 2 canales estéreo.
 # Si cambia tras un reinicio, verificar con:
 #   python3 -c "import sounddevice as sd; print(sd.query_devices())"
-DISPOSITIVO_ENTRADA = 2
+DISPOSITIVO_ENTRADA = "hw:CARD=ZEDi8,DEV=0"  # por nombre: el número de tarjeta cambia al reiniciar (27/11)
 CANALES_ENTRADA = 2
 
 # --- Impresora térmica USB (confirmada con lsusb: ID 0483:5720) ---
