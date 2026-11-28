@@ -12,6 +12,13 @@ import receptor_fsk_v2 as rx
 from PIL import Image, ImageDraw, ImageFont
 random.seed(20261128)
 rx.IMPRIMIR_AUTOMATICAMENTE = False
+# estrofas reproducibles (mismo eco en cada corrida → se pueden comparar estilos)
+_ge, _cont = rx.generar_estrofa, [0]
+def _ge_fijo(*a, **k):
+    _cont[0] += 1
+    k.setdefault("rng", random.Random(1000 + _cont[0]))
+    return _ge(*a, **k)
+rx.generar_estrofa = _ge_fijo
 rx.OUTPUT_DIR = "png"; rx.ARCHIVO_ROLLO = "archivo"
 fr = tx.cargar_frases("frases.txt"); tr = tx.construir_transiciones(fr)
 e = {"indice_frase": 0, "offset": 0, "segmento": 0}
