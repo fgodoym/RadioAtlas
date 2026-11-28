@@ -811,7 +811,7 @@ def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     img.save(png_path)
     log("BERENGUER", f"Imagen generada: {png_path}")
     archivar_tira(texto, crc_ok, png_path, img.size, elementos,
-                  {k: info[k] for k in ("eco", "puente", "modo")})
+                  {k: info[k] for k in ("eco", "puente", "modo", "flujo")})
 
     # ── Display receptor: bloque Berenguer ──
     idx_trans = estado_berenguer.get("indice_frase", 0) % 10
@@ -821,13 +821,11 @@ def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     print('[BERENGUER_END]', flush=True)
     imprimir(img)
 
-    return {
-        "indice_frase": estado_berenguer.get("indice_frase", 0) + 1,
-        "offset": 0,
-        "segmento": n + 1,
-        "ecos": estado.get("ecos", []),
-        "puentes": estado.get("puentes", []),
-    }
+    # 28/11: se conserva todo el estado del flujo (ruta, racha, cosa previa, ecos…)
+    nuevo = dict(estado)
+    nuevo.update({"indice_frase": estado_berenguer.get("indice_frase", 0) + 1,
+                  "offset": 0, "segmento": n + 1})
+    return nuevo
 
 
 # =====================================================================

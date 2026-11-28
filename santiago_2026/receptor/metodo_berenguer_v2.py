@@ -217,28 +217,78 @@ def _palabra_fuerte(palabras, rng):
     llenas = [i for i, p in enumerate(palabras) if raiz(p) and len(p) >= 4]
     return rng.choice(llenas) if llenas else rng.randrange(len(palabras))
 
+# 28/11: alineación de los versos en línea. La fija generar_estrofa por verso.
+#   izq · der · centro · aire (justificado a lo ancho)
+#   hasta_eje (termina en una vertical) · desde_eje (parte en esa vertical)
+#   isla (columna angosta corrida)
+ALINEAR = {"modo": "izq"}
+
+def _caja(x0, ancho):
+    """Límites izquierdo y derecho disponibles según la alineación."""
+    a = ALINEAR
+    izq, der = x0, ancho - MARGEN
+    if a["modo"] == "hasta_eje":
+        der = a["eje"]
+    elif a["modo"] == "desde_eje":
+        izq = max(x0, a["eje"])
+    elif a["modo"] == "isla":
+        izq = max(x0, a["x"]); der = min(der, izq + a["w"])
+    return izq, der
+
+
 def _fluir(draw, items, y_top, ancho, x0=MARGEN, interlinea=8):
-    """Dibuja (palabra, tamaño, negrita) de izquierda a derecha, salta de línea
-    cuando no cabe, y alinea cada línea por su LÍNEA BASE (antes se alineaba
-    por arriba: las palabras grandes quedaban más abajo y la línea parecía una
-    escalerita). Devuelve la altura usada."""
-    lineas, linea, x = [], [], x0
+    """Dibuja (palabra, tamaño, negrita), salta de línea cuando no cabe, alinea
+    cada línea por su LÍNEA BASE (antes por arriba: escalerita) y la ubica
+    según ALINEAR. Devuelve la altura usada."""
+    izq, der = _caja(x0, ancho)
+    # si una palabra no cabe en el lado del eje o en la isla, ese verso usa
+    # todo el ancho (antes se salía por el borde)
+    mas_ancha = max((draw.textlength(p, font=fuente_para(p, t)) for p, t, _ in items), default=0)
+    if mas_ancha > der - izq:
+        izq, der = x0, ancho - MARGEN
+    modo_tab = ALINEAR["modo"] == "tab"
+    respira = ALINEAR.get("respira", False)
+    interlinea = ALINEAR.get("interlinea", interlinea)
+    pausas = set()                 # índices de línea que van después de una coma
+    lineas, linea, x = [], [], 0
     for palabra, t, b in items:
+        if respira and linea and linea[-1][0].endswith((",", ";", ":")):
+            lineas.append(linea); linea, x = [], 0
+            pausas.add(len(lineas))
         f = fuente_para(palabra, t)
         w = draw.textlength(palabra, font=f)
-        if linea and x + w > ancho - MARGEN:
-            lineas.append(linea); linea, x = [], x0
-        linea.append((palabra, t, b, x, f))
-        x += w + max(14, int(t * 0.38))
+        esp = max(14, int(t * 0.38))
+        if modo_tab and linea:                 # cada palabra salta a la próxima columna
+            paso_tab = (der - izq) / 4
+            x = -(-x // paso_tab) * paso_tab
+        if linea and x + w > der - izq:
+            lineas.append(linea); linea, x = [], 0
+        linea.append([palabra, t, b, x, f, w])
+        x += w + esp
     if linea:
         lineas.append(linea)
+    modo = ALINEAR["modo"]
     y = y_top
-    for ln in lineas:
-        asc = max(f.getmetrics()[0] for *_, f in ln)
-        desc = max(f.getmetrics()[1] for *_, f in ln)
+    for n_ln, ln in enumerate(lineas):
+        if n_ln in pausas:
+            y += ALINEAR.get("pausa", 26)
+        ancho_ln = ln[-1][3] + ln[-1][5]
+        libre = (der - izq) - ancho_ln
+        if modo in ("der", "hasta_eje"):
+            dx = libre
+        elif modo == "centro":
+            dx = libre / 2
+        else:
+            dx = 0
+        if modo == "aire" and len(ln) > 1 and (n_ln < len(lineas) - 1 or len(lineas) == 1):
+            extra = libre / (len(ln) - 1)
+            for k, it in enumerate(ln):
+                it[3] += extra * k
+        asc = max(it[4].getmetrics()[0] for it in ln)
+        desc = max(it[4].getmetrics()[1] for it in ln)
         base = y + asc
-        for palabra, t, b, xx, f in ln:
-            dibujar_texto_con_negrita(draw, palabra, xx, base, t, b, anchor="ls")
+        for palabra, t, b, xx, f, w in ln:
+            dibujar_texto_con_negrita(draw, palabra, max(MARGEN, int(izq + dx + xx)), base, t, b, anchor="ls")
         y = base + desc + interlinea
     return y - y_top + 4
 
@@ -302,6 +352,8 @@ def transformacion_2_vertical(draw, frase, x_centro, y_top, ancho, paso, img=Non
     sep = int(t * 2.4)
     ancho_bloque = (len(columnas) - 1) * sep + t
     x0 = rng.randint(MARGEN + 10, max(MARGEN + 10, ancho - MARGEN - ancho_bloque))
+    if "ruta" in ALINEAR:                     # 28/11: la columna sigue la ruta del rollo
+        x0 = max(MARGEN + 10, min(ancho - MARGEN - ancho_bloque, ALINEAR["ruta"] - ancho_bloque // 2))
     y_max = y_top
     for ci, col in enumerate(columnas):
         xc, y = x0 + ci * sep + t // 2, y_top
@@ -817,8 +869,118 @@ LEGIBLES = [transformacion_0_tension, transformacion_1_fragmentacion,
 PROB_RESONANCIA = 0.2
 ESPACIO_VERSOS = 34
 
+def elegir_alineaciones(rng, ancho=ANCHO):
+    """28/11: alineación de cada estrofa, al azar entre varias maneras de
+    ubicar llamada y eco en el papel."""
+    eje = int(ancho * rng.uniform(0.42, 0.62))
+    w = int(ancho * 0.55)
+    opciones = [
+        (20, ({"modo": "izq"}, {"modo": "izq"})),
+        (10, ({"modo": "der"}, {"modo": "der"})),
+        (18, ({"modo": "izq"}, {"modo": "der"})),                       # diálogo
+        (18, ({"modo": "hasta_eje", "eje": eje}, {"modo": "desde_eje", "eje": eje})),
+        (14, ({"modo": "isla", "x": MARGEN, "w": w}, {"modo": "isla", "x": int(ancho * 0.40), "w": w})),
+        (10, ({"modo": "tab"}, {"modo": "tab"})),
+        (6, ({"modo": "centro"}, {"modo": "centro"})),
+    ]
+    total = sum(p for p, _ in opciones)
+    r = rng.uniform(0, total)
+    for p, al in opciones:
+        r -= p
+        if r <= 0:
+            return al
+    return opciones[0][1]
+
+ALINEACION_AUTOMATICA = True
+
+def elegir_espacios(rng, modo_eco):
+    """28/11: espacios con sentido.
+    · interlineado: junto / normal / abierto (lectura lenta)
+    · respira: corte de línea y pausa después de cada coma (donde se respira)
+    · distancia entre llamada y eco según el vínculo: con hilo, cerca (responde
+      enseguida); sin vínculo, lejos (llega de otra parte)
+    · silencio: a veces papel en blanco antes de la estrofa"""
+    r = rng.random()
+    inter = 2 if r < 0.2 else (10 if r < 0.7 else rng.randint(26, 40))
+    respira = rng.random() < 0.45
+    if modo_eco == "HILO":
+        dist = rng.randint(10, 26)
+    elif modo_eco in ("PUENTE", "TEMA", "HILO_PREVIO"):
+        dist = rng.randint(30, 50)
+    else:
+        dist = rng.randint(60, 120)
+    silencio = rng.randint(60, 150) if rng.random() < 0.1 else 0
+    return {"interlinea": inter, "respira": respira, "pausa": rng.randint(18, 40),
+            "distancia": dist, "silencio": silencio}
+
+ESPACIOS_AUTOMATICOS = True
+
+# ============================================================
+# 28/11 — FLUJO DEL ROLLO: las tiras no se deciden cada una por su cuenta.
+#  · RUTA: la posición del texto deriva por el papel de tira en tira, como un
+#    repartidor por la ciudad, con algún giro brusco. El rollo es un recorrido.
+#  · RESPIRACIÓN según la jornada: tras una racha de estrofas densas viene una
+#    con aire (papel en blanco antes, interlineado abierto). En hora punta
+#    (almuerzo 12:30–14:30 y desde las 18:00) todo se aprieta y no hay aire.
+# El estado (ruta, racha) se guarda en estado_poema.json.
+# ============================================================
+FLUJO = True
+
+def es_hora_punta(hora):
+    m = hora.hour * 60 + hora.minute
+    return 750 <= m < 870 or m >= 1080
+
+def planificar_flujo(estado, rng, hora, modo_eco, ancho=ANCHO):
+    punta = es_hora_punta(hora)
+    lo, hi = MARGEN + 60, ancho - MARGEN - 60
+    ruta = estado.get("ruta", ancho // 2)
+    if rng.random() < 0.15:                       # giro: dobla en una esquina
+        ruta = rng.randint(lo, hi)
+    else:
+        ruta += int(rng.gauss(0, 70))
+    ruta = max(lo, min(hi, ruta))
+    estado["ruta"] = ruta
+    # respiración
+    racha = estado.get("racha", 0) + 1
+    umbral = rng.randint(7, 10) if punta else rng.randint(3, 5)
+    aire = racha >= umbral and not punta
+    estado["racha"] = 0 if aire else racha
+    esp = elegir_espacios(rng, modo_eco)
+    if punta:
+        esp.update(interlinea=rng.randint(0, 6), silencio=0,
+                   distancia=int(esp["distancia"] * 0.55), respira=rng.random() < 0.25)
+    elif aire:
+        esp.update(interlinea=rng.randint(28, 42), respira=True, pausa=rng.randint(34, 56),
+                   distancia=esp["distancia"] + rng.randint(50, 110),
+                   silencio=rng.randint(90, 240))
+    else:
+        esp["silencio"] = 0
+    # alineación que sigue la ruta
+    r = ruta / ancho
+    w = int(ancho * (0.62 if punta else 0.5))
+    isla = {"modo": "isla", "x": max(MARGEN, min(ancho - MARGEN - w, ruta - w // 2)), "w": w}
+    eje = {"eje": ruta}
+    tirada = rng.random()
+    if tirada < 0.12:
+        al = ({"modo": "izq"}, {"modo": "der"})                  # diálogo
+    elif tirada < 0.2:
+        al = ({"modo": "tab"}, {"modo": "tab"})
+    elif r < 0.33:
+        al = (dict(isla), dict(isla)) if rng.random() < 0.5 else ({"modo": "izq"}, dict(isla))
+    elif r > 0.67:
+        al = ({"modo": "der"}, {"modo": "hasta_eje", **eje}) if rng.random() < 0.5 else \
+             ({"modo": "hasta_eje", **eje}, {"modo": "hasta_eje", **eje})
+    else:
+        al = ({"modo": "hasta_eje", **eje}, {"modo": "desde_eje", **eje}) if rng.random() < 0.6 \
+             else (dict(isla), dict(isla))
+    for a_ in al:
+        a_["ruta"] = ruta
+    return al, esp, {"ruta": ruta, "punta": punta, "aire": aire}
+
+
 def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
-                    eco_fijo=None, formas=None, resonancia=None):
+                    eco_fijo=None, formas=None, resonancia=None, alineaciones=None,
+                    espacios=None):
     """Devuelve (imagen, info) con info = dict(eco, puente, modo, versos)."""
     from estrofa import eco_poetico
     rng = rng or random.Random()
@@ -827,7 +989,8 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
         eco, puente, modo = eco_fijo
     else:
         eco, puente, modo = eco_poetico(texto, frases, recientes, rng,
-                                        estado.get("puentes", [])[-6:])
+                                        estado.get("puentes", [])[-6:],
+                                        cosa_previa=estado.get("cosa_texto"))
     ENFASIS.clear()
     if puente:
         ENFASIS.add(puente)
@@ -848,12 +1011,24 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
         return rng.choice(opciones)
 
     global ROL
-    y = 20
+    from datetime import datetime as _dt
+    hora = estado.pop("_hora", None) or _dt.now()
+    flujo = None
+    if FLUJO and alineaciones is None and espacios is None:
+        alineaciones, espacios, flujo = planificar_flujo(estado, rng, hora, modo, ancho)
+    esp = espacios if espacios is not None else (
+        elegir_espacios(rng, modo) if ESPACIOS_AUTOMATICOS else {})
+    extra = {k: esp[k] for k in ("interlinea", "respira", "pausa") if k in esp}
+    y = 20 + esp.get("silencio", 0)
     semilla = rng.randrange(10**6)
     f1 = formas[0] if formas else elegir_forma(texto, None)
+    al = alineaciones or (elegir_alineaciones(rng, ancho) if ALINEACION_AUTOMATICA
+                          else ({"modo": "izq"}, {"modo": "izq"}))
+    ALINEAR.clear(); ALINEAR.update(al[0]); ALINEAR.update(extra)
     ROL = "llamada"
-    y += f1(draw, texto, ancho // 2, y, ancho, semilla, img=img) + ESPACIO_VERSOS
+    y += f1(draw, texto, ancho // 2, y, ancho, semilla, img=img) + esp.get("distancia", ESPACIO_VERSOS)
     f2 = formas[1] if formas else elegir_forma(eco, f1)
+    ALINEAR.clear(); ALINEAR.update(al[1]); ALINEAR.update(extra)
     ROL = "eco"
     y += f2(draw, eco, ancho // 2, y, ancho, semilla + 1, img=img)
     versos = [texto, eco]
@@ -866,6 +1041,7 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
             y += transformacion_10_escalera_letras(draw, palabra, ancho // 2, y, ancho, semilla + 2, img=img)
             versos.append(palabra)
     ROL = None
+    ALINEAR.clear(); ALINEAR.update({"modo": "izq"})
     ENFASIS.clear()
     alto = min(y + 20, img.height)
     img = img.crop((0, 0, ancho, alto))
@@ -873,7 +1049,14 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
     estado["ecos"] = (estado.get("ecos", []) + [eco])[-30:]
     if puente:
         estado["puentes"] = (estado.get("puentes", []) + [puente])[-6:]
-    return img, {"eco": eco, "puente": puente, "modo": modo, "versos": versos}
+    if puente:
+        estado["cosa"] = puente
+        from estrofa import raiz as _raiz
+        import poetica as _po
+        c = [x for x in _po.cosas_en(eco) if _raiz(x.split()[-1]) == puente]
+        if c:
+            estado["cosa_texto"] = c[0]
+    return img, {"eco": eco, "puente": puente, "modo": modo, "versos": versos, "flujo": flujo}
 
 
 def cargar_o_crear_estado_poema(ruta_estado="estado_poema.json"):

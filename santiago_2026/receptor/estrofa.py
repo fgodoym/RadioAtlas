@@ -130,7 +130,7 @@ def elegir_eco(texto, frases, recientes, rng, puentes_recientes=None):
     return sortear(libres), None, "LIBRE"
 
 
-def eco_poetico(texto, frases, recientes, rng, puentes_recientes=None):
+def eco_poetico(texto, frases, recientes, rng, puentes_recientes=None, cosa_previa=None):
     """28/11 (2): el eco es una línea NUEVA de la gramática de las entrevistas
     (poetica.py). Si la llamada nombra una cosa (la bicicleta, el GPS, mi país…),
     esa cosa pasa al eco dentro de otro molde — el hilo se ve y el sentido se
@@ -142,6 +142,10 @@ def eco_poetico(texto, frases, recientes, rng, puentes_recientes=None):
     bt = _bigramas(texto)
     cosas = [c for c in poetica.cosas_en(texto)
              if raiz(c.split()[-1]) not in (puentes_recientes or [])]
+    # 28/11: si lo recibido no nombra ninguna cosa, a veces el eco recoge la
+    # cosa de la tira anterior: el hilo sigue por el rollo
+    if not cosas and cosa_previa and rng.random() < 0.6:
+        cosas = [cosa_previa]
     for _ in range(25):
         forzar = rng.choice(cosas) if cosas else None
         eco, _, usadas = poetica.generar(rng, forzar=forzar, tipo="MOLDE")
@@ -152,6 +156,6 @@ def eco_poetico(texto, frases, recientes, rng, puentes_recientes=None):
         if (_bigramas(eco) & bt) - hilo:
             continue
         if forzar and forzar in usadas:
-            return eco, raiz(forzar.split()[-1]), "HILO"
+            return eco, raiz(forzar.split()[-1]), ("HILO" if forzar.lower() in texto.lower() else "HILO_PREVIO")
         return eco, None, "NUEVO"
     return elegir_eco(texto, frases, recientes, rng, puentes_recientes)

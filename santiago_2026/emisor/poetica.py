@@ -134,7 +134,9 @@ def llenar(molde, rng, forzar=None, evitar=()):
     """Llena los huecos. `forzar`: una cosa (texto) que debe entrar en el primer
     hueco {C} compatible. Devuelve (frase, [cosas usadas])."""
     usadas, primera = [], [None]
-    evitar = tuple(evitar) + tuple(c[0] for c in COSAS if c[0].lower() in molde.lower())
+    # no meter en el molde una cosa que ya nombra ("al compañero" → no "el compañero")
+    evitar = tuple(evitar) + tuple(c[0] for c in COSAS
+                                   if c[0].split()[-1].lower() in molde.lower().split())
 
     def cosa(restr, tema=None):
         pool = [c for c in COSAS if c[0] not in evitar and c[0] not in usadas]

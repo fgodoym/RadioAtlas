@@ -14,8 +14,11 @@ random.seed(20261128)
 rx.IMPRIMIR_AUTOMATICAMENTE = False
 # estrofas reproducibles (mismo eco en cada corrida → se pueden comparar estilos)
 _ge, _cont = rx.generar_estrofa, [0]
+import datetime as _dt
+_h0 = _dt.datetime.strptime("2026-12-02 " + os.environ.get("SIM_INICIO", "10:00"), "%Y-%m-%d %H:%M")
 def _ge_fijo(*a, **k):
     _cont[0] += 1
+    a[2]["_hora"] = _h0 + _dt.timedelta(seconds=189 * (_cont[0] - 1))   # una tira cada ~189 s
     k.setdefault("rng", random.Random(1000 + _cont[0]))
     return _ge(*a, **k)
 rx.generar_estrofa = _ge_fijo
