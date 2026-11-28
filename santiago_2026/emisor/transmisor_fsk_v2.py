@@ -339,6 +339,11 @@ def cargar_montajes(ruta=None):
         return []
 
 _MONTAJES = None
+PROB_LITERAL_POETICA = 0.25   # el resto: líneas nuevas (MOLDE ~70 % / UNION ~30 %)
+try:
+    import poetica as _POETICA
+except ImportError:
+    _POETICA = None
 
 def elegir_frase(frases, transiciones, indice):
     """
@@ -351,6 +356,16 @@ def elegir_frase(frases, transiciones, indice):
         _MONTAJES = cargar_montajes()
     literal = frases[indice % len(frases)]
     r = random.random()
+    # 28/11 (2): gramática con huecos de las entrevistas (poetica.py)
+    if _POETICA:
+        if r < PROB_LITERAL_POETICA:
+            return literal, "LITERAL"
+        for _ in range(12):
+            t, tipo, _ = _POETICA.generar(random, max_bytes=MAX_BYTES_TEXTO)
+            if t.lower() not in _RECIENTES:
+                _RECIENTES.append(t.lower())
+                return t, tipo
+        return literal, "LITERAL"
     if _MONTAJES:
         if r < 1 - PROB_MONTAJE:
             return literal, "LITERAL"

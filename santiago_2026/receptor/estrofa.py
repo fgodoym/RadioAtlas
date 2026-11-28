@@ -128,3 +128,30 @@ def elegir_eco(texto, frases, recientes, rng, puentes_recientes=None):
         return sortear(tema), None, "TEMA"
     libres = [u for u in cand if not (raices(u) & ra)] or cand
     return sortear(libres), None, "LIBRE"
+
+
+def eco_poetico(texto, frases, recientes, rng, puentes_recientes=None):
+    """28/11 (2): el eco es una línea NUEVA de la gramática de las entrevistas
+    (poetica.py). Si la llamada nombra una cosa (la bicicleta, el GPS, mi país…),
+    esa cosa pasa al eco dentro de otro molde — el hilo se ve y el sentido se
+    desplaza. 20 % de las veces el eco es un verso tal cual de las entrevistas.
+    Devuelve (eco, raiz_puente o None, modo)."""
+    import poetica
+    if rng.random() < 0.2:
+        return elegir_eco(texto, frases, recientes, rng, puentes_recientes)
+    bt = _bigramas(texto)
+    cosas = [c for c in poetica.cosas_en(texto)
+             if raiz(c.split()[-1]) not in (puentes_recientes or [])]
+    for _ in range(25):
+        forzar = rng.choice(cosas) if cosas else None
+        eco, _, usadas = poetica.generar(rng, forzar=forzar, tipo="MOLDE")
+        if eco.lower() in recientes:
+            continue
+        # sin tramos en común con la llamada, salvo la cosa que viaja
+        hilo = _bigramas(forzar) if forzar and forzar in usadas else set()
+        if (_bigramas(eco) & bt) - hilo:
+            continue
+        if forzar and forzar in usadas:
+            return eco, raiz(forzar.split()[-1]), "HILO"
+        return eco, None, "NUEVO"
+    return elegir_eco(texto, frases, recientes, rng, puentes_recientes)

@@ -746,16 +746,16 @@ def generar_segmento_secuencial(frases, indice_frase=0, offset=0,
 LEGIBLES = [transformacion_0_tension, transformacion_1_fragmentacion,
             transformacion_2_vertical, transformacion_3_escalada,
             transformacion_4_colapso, transformacion_7_cascada_diagonal]
-PROB_RESONANCIA = 0.3
+PROB_RESONANCIA = 0.2
 ESPACIO_VERSOS = 34
 
 def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None):
     """Devuelve (imagen, info) con info = dict(eco, puente, modo, versos)."""
-    from estrofa import elegir_eco
+    from estrofa import eco_poetico
     rng = rng or random.Random()
     recientes = [e.lower() for e in estado.get("ecos", [])]
-    eco, puente, modo = elegir_eco(texto, frases, recientes, rng,
-                                   estado.get("puentes", [])[-6:])
+    eco, puente, modo = eco_poetico(texto, frases, recientes, rng,
+                                    estado.get("puentes", [])[-6:])
     ENFASIS.clear()
     if puente:
         ENFASIS.add(puente)
