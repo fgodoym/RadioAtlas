@@ -900,8 +900,8 @@ def elegir_espacios(rng, modo_eco):
     · distancia entre llamada y eco según el vínculo: con hilo, cerca (responde
       enseguida); sin vínculo, lejos (llega de otra parte)
     · silencio: a veces papel en blanco antes de la estrofa"""
-    r = rng.random()
-    inter = 2 if r < 0.2 else (10 if r < 0.7 else rng.randint(26, 40))
+    # 28/11: sin interlineado "normal" — o junto o abierto
+    inter = rng.randint(0, 4) if rng.random() < 0.5 else rng.randint(26, 40)
     respira = rng.random() < 0.45
     if modo_eco == "HILO":
         dist = rng.randint(10, 26)
