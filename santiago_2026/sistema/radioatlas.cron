@@ -10,4 +10,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Guardar hora de internet en el RTC
 17 * * * * root /usr/local/bin/radioatlas-rtc.sh guardar
 # Reinicio diario antes de abrir (deja todo fresco: USB, memoria, logs)
-40 9 * * * root /sbin/shutdown -r now "reinicio diario RadioAtlas"
+45 9 * * * root /sbin/shutdown -r now "reinicio diario RadioAtlas"
