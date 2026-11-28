@@ -2,6 +2,10 @@
 import sys, os, random, collections
 sys.argv = ["x"]
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
+try:
+    import sounddevice  # noqa: F401  (en la Pi existe; fuera de ella no hace falta audio)
+except Exception:
+    import types; sys.modules["sounddevice"] = types.ModuleType("sounddevice")
 import shutil; shutil.copy("frases_supervivencia_cartografia.txt", "frases.txt")
 import transmisor_fsk_v2 as tx
 import receptor_fsk_v2 as rx
