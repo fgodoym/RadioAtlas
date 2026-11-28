@@ -19,7 +19,7 @@ if /usr/local/bin/radioatlas-horario.sh 10; then
 else
     if encendida; then
         xrandr --output HDMI-1 --off
-        pkill -STOP -f "$APP"
         echo "$(date '+%F %T') pantalla apagada (fuera de horario)" >> /tmp/radioatlas_vigia.log
     fi
+    pkill -STOP -f "$APP"        # siempre: también si la Pi arrancó con la pantalla apagada
 fi
