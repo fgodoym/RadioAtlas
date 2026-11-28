@@ -919,19 +919,15 @@ ESPACIOS_AUTOMATICOS = True
 # 28/11 — FLUJO DEL ROLLO: las tiras no se deciden cada una por su cuenta.
 #  · RUTA: la posición del texto deriva por el papel de tira en tira, como un
 #    repartidor por la ciudad, con algún giro brusco. El rollo es un recorrido.
-#  · RESPIRACIÓN según la jornada: tras una racha de estrofas densas viene una
-#    con aire (papel en blanco antes, interlineado abierto). En hora punta
-#    (almuerzo 12:30–14:30 y desde las 18:00) todo se aprieta y no hay aire.
+#  · RESPIRACIÓN: tras una racha de 3 a 5 estrofas viene una con aire (papel en
+#    blanco antes, interlineado abierto, pausa en las comas).
+#    (28/11: se sacó el efecto de "hora punta" a pedido)
 # El estado (ruta, racha) se guarda en estado_poema.json.
 # ============================================================
 FLUJO = True
 
-def es_hora_punta(hora):
-    m = hora.hour * 60 + hora.minute
-    return 750 <= m < 870 or m >= 1080
-
 def planificar_flujo(estado, rng, hora, modo_eco, ancho=ANCHO):
-    punta = es_hora_punta(hora)
+    punta = False
     lo, hi = MARGEN + 60, ancho - MARGEN - 60
     ruta = estado.get("ruta", ancho // 2)
     if rng.random() < 0.15:                       # giro: dobla en una esquina
@@ -942,14 +938,11 @@ def planificar_flujo(estado, rng, hora, modo_eco, ancho=ANCHO):
     estado["ruta"] = ruta
     # respiración
     racha = estado.get("racha", 0) + 1
-    umbral = rng.randint(7, 10) if punta else rng.randint(3, 5)
-    aire = racha >= umbral and not punta
+    umbral = rng.randint(3, 5)
+    aire = racha >= umbral
     estado["racha"] = 0 if aire else racha
     esp = elegir_espacios(rng, modo_eco)
-    if punta:
-        esp.update(interlinea=rng.randint(0, 6), silencio=0,
-                   distancia=int(esp["distancia"] * 0.55), respira=rng.random() < 0.25)
-    elif aire:
+    if aire:
         esp.update(interlinea=rng.randint(28, 42), respira=True, pausa=rng.randint(34, 56),
                    distancia=esp["distancia"] + rng.randint(50, 110),
                    silencio=rng.randint(90, 240))
@@ -957,7 +950,7 @@ def planificar_flujo(estado, rng, hora, modo_eco, ancho=ANCHO):
         esp["silencio"] = 0
     # alineación que sigue la ruta
     r = ruta / ancho
-    w = int(ancho * (0.62 if punta else 0.5))
+    w = int(ancho * 0.5)
     isla = {"modo": "isla", "x": max(MARGEN, min(ancho - MARGEN - w, ruta - w // 2)), "w": w}
     eje = {"eje": ruta}
     tirada = rng.random()
