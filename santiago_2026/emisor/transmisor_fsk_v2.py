@@ -320,6 +320,10 @@ def generar_corte(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
     return None
 
 
+from collections import deque
+_RECIENTES = deque(maxlen=40)   # recombinaciones enviadas hace poco
+
+
 def elegir_frase(frases, transiciones, indice):
     """
     Elige la frase a transmitir segun las probabilidades configuradas.
@@ -329,12 +333,15 @@ def elegir_frase(frases, transiciones, indice):
     r = random.random()
     if r < PROB_LITERAL:
         return literal, "LITERAL"
-    elif r < PROB_LITERAL + PROB_DERIVA:
-        f = generar_deriva(frases)
-        return (f, "DERIVA") if f else (literal, "LITERAL")
-    else:
-        f = generar_corte(frases)
-        return (f, "CORTE") if f else (literal, "LITERAL")
+    generador, tipo = ((generar_deriva, "DERIVA") if r < PROB_LITERAL + PROB_DERIVA
+                       else (generar_corte, "CORTE"))
+    # 28/11: no repetir una recombinación de los últimos ~40 envíos (~2 h)
+    for _ in range(12):
+        f = generador(frases)
+        if f and f.lower() not in _RECIENTES:
+            _RECIENTES.append(f.lower())
+            return f, tipo
+    return literal, "LITERAL"
 
 
 # =====================================================================
