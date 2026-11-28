@@ -24,7 +24,7 @@ for i in range(100):
 filas = []
 for i, (tipo, frase) in enumerate(envios):
     n = e["segmento"]
-    e = rx.procesar_texto(frase, [], e, True)
+    e = rx.procesar_texto(frase, fr, e, True)
     filas.append((i + 1, tipo, frase, f"png/berenguer_{n:04d}.png"))
 with open("frases_simuladas.tsv", "w", encoding="utf-8") as f:
     for n, t, fr_, p in filas:

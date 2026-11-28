@@ -147,161 +147,130 @@ def dibujar_texto_con_negrita(draw, texto, x, y, tamano, es_negrita=False, color
 # ============================================================
 # TRANSFORMACIONES — todas top-anchored: reciben y_top, devuelven altura usada
 # ============================================================
+# ============================================================
+# 28/11 — LEGIBILIDAD: las frases ya no se cortan en el borde (antes, en las
+# transformaciones en línea, las palabras que no cabían se perdían: de ahí
+# muchas frases sin sentido). Ahora fluyen a la línea siguiente.
+# ENFASIS: raíces de palabras que se marcan (la palabra puente de la estrofa).
+# ============================================================
+ENFASIS = set()
+
+def _es_enfasis(palabra):
+    from estrofa import raiz
+    return raiz(palabra) in ENFASIS if ENFASIS else False
+
+def _palabra_fuerte(palabras, rng):
+    """Índice de la palabra a destacar: la puente si está; si no, una con carga."""
+    from estrofa import raiz
+    for i, p in enumerate(palabras):
+        if _es_enfasis(p):
+            return i
+    llenas = [i for i, p in enumerate(palabras) if raiz(p) and len(p) >= 4]
+    return rng.choice(llenas) if llenas else rng.randrange(len(palabras))
+
+def _fluir(draw, items, y_top, ancho, x0=MARGEN, interlinea=8):
+    """Dibuja (palabra, tamaño, negrita) de izquierda a derecha y salta de
+    línea cuando no cabe. Devuelve la altura usada."""
+    x, y, alto = x0, y_top, 0
+    for palabra, t, b in items:
+        f = cargar_fuente(t)
+        w = draw.textbbox((0, 0), palabra, font=f)[2]
+        if x > x0 and x + w > ancho - MARGEN:
+            y += alto + interlinea
+            x, alto = x0, 0
+        dibujar_texto_con_negrita(draw, palabra, x, y, t, b)
+        x += w + max(16, t // 2)
+        alto = max(alto, int(t * 1.2))
+    return y + alto - y_top + 6
+
+
 def transformacion_0_tension(draw, frase, x_centro, y_top, ancho, paso, img=None):
     palabras = frase.split()
     if not palabras:
         return 20
-
-    random.seed(paso * 7)
-    idx_destacada = random.randint(0, len(palabras) - 1)
-
-    x_actual = MARGEN
-    tamano_max = 12
-    for i, palabra in enumerate(palabras):
-        if i == idx_destacada:
-            tamano = _e(22 + random.randint(0, 4))
-            es_negrita = True
-        else:
-            tamano = _e(12 + random.randint(0, 4))
-            es_negrita = False
-        tamano_max = max(tamano_max, tamano)
-
-        fuente = cargar_fuente(tamano)
-        bbox = draw.textbbox((0, 0), palabra, font=fuente)
-        ancho_palabra = bbox[2] - bbox[0]
-
-        if x_actual + ancho_palabra > ancho - MARGEN:
-            break  # no partir palabras a la fuerza fuera del lienzo
-
-        dibujar_texto_con_negrita(draw, palabra, x_actual, y_top, tamano, es_negrita)
-        x_actual += ancho_palabra + max(16, tamano // 2)
-
-    return tamano_max + 10
+    rng = random.Random(paso * 7)
+    k = _palabra_fuerte(palabras, rng)
+    items = [(p, _e(22 + rng.randint(0, 4)) if i == k else _e(13 + rng.randint(0, 3)), i == k)
+             for i, p in enumerate(palabras)]
+    return _fluir(draw, items, y_top, ancho)
 
 
 def transformacion_1_fragmentacion(draw, frase, x_centro, y_top, ancho, paso, img=None):
+    """La frase en 2-3 tramos escalonados, cortada donde respira (comas, "y")."""
     palabras = frase.split()
     if not palabras:
         return 20
-
-    random.seed(paso * 11)
-    num_partes = random.randint(2, 3)
-    parte_size = max(1, len(palabras) // num_partes)
-
-    partes = []
-    for i in range(num_partes):
-        inicio = i * parte_size
-        fin = (i + 1) * parte_size if i < num_partes - 1 else len(palabras)
-        partes.append(" ".join(palabras[inicio:fin]))
-
-    y_actual = y_top
-    for i, parte in enumerate(partes):
-        if i % 2 == 0:
-            tamano = _e(18 + random.randint(0, 6))
-            es_negrita = True
-        else:
-            tamano = _e(10 + random.randint(0, 4))
-            es_negrita = False
-
-        x_actual = MARGEN + random.randint(0, 30)
-        espacio_pw = max(14, tamano // 3)
-
-        # Dibujar palabra a palabra para respetar el borde derecho del canvas
-        for pw in parte.split():
-            fuente = cargar_fuente(tamano)
-            bbox = draw.textbbox((0, 0), pw, font=fuente)
-            ancho_pw = bbox[2] - bbox[0]
-            if x_actual + ancho_pw > ancho - MARGEN:
-                break
-            dibujar_texto_con_negrita(draw, pw, x_actual, y_actual, tamano, es_negrita)
-            x_actual += ancho_pw + espacio_pw
-
-        y_actual += tamano + random.randint(4, 8)
-
-    return y_actual - y_top
+    rng = random.Random(paso * 11)
+    cortes = [i for i in range(1, len(palabras))
+              if palabras[i - 1].endswith(",") or palabras[i].lower() in ("y", "pero", "que", "porque", "cuando")]
+    if not cortes and len(palabras) >= 4:
+        cortes = [len(palabras) // 2]
+    cortes = sorted(rng.sample(cortes, min(2, len(cortes)))) if cortes else []
+    tramos, a = [], 0
+    for c in cortes + [len(palabras)]:
+        if c > a:
+            tramos.append(palabras[a:c]); a = c
+    y = y_top
+    for n, tramo in enumerate(tramos):
+        t = _e(18 + rng.randint(0, 4)) if n % 2 == 0 else _e(13 + rng.randint(0, 2))
+        x0 = MARGEN + min(n * rng.randint(40, 90), ancho // 3)
+        y += _fluir(draw, [(p, t, n % 2 == 0 or _es_enfasis(p)) for p in tramo], y, ancho, x0=x0)
+    return y - y_top
 
 
 def transformacion_2_vertical(draw, frase, x_centro, y_top, ancho, paso, img=None):
-    # Posición horizontal de la columna: distribuida en tres zonas
-    # (izquierda, centro, derecha) para que la columna no aparezca
-    # siempre en el mismo borde. Seeded por paso → reproducible.
-    random.seed(paso * 13 + 3)
-    zona = random.randint(0, 2)
-    margen_texto = MARGEN + 10
-    if zona == 0:
-        columna = random.randint(margen_texto, ancho // 3)
-    elif zona == 1:
-        columna = random.randint(ancho // 3, 2 * ancho // 3)
-    else:
-        columna = random.randint(2 * ancho // 3, ancho - margen_texto - 30)
-    y_actual = y_top
-
-    for i, char in enumerate(frase):
-        if char == ' ':
-            y_actual += 12
-            continue
-        if i % 3 == 0:
-            tamano = _e(18 + (i % 5))
-            es_negrita = True
-        elif i % 3 == 1:
-            tamano = _e(16 + (i % 3))   # era _e(10) = 22px — demasiado pequeño para térmico
-            es_negrita = False
-        else:
-            tamano = _e(16 + (i % 4))   # era _e(14) — sube el piso a 32px
-            es_negrita = (i % 2 == 0)
-
-        dibujar_texto_con_negrita(draw, _normalizar_char(char) or char, columna, y_actual, tamano, es_negrita)
-        y_actual += tamano + 2
-
-    return y_actual - y_top
+    """Letras en columna, ahora legible: todas del mismo tamaño y centradas,
+    la primera letra de cada palabra en negrita, y un hueco claro (casi una
+    letra entera) entre palabras. Frases largas: varias columnas, que se leen
+    de izquierda a derecha."""
+    palabras = frase.split()
+    if not palabras:
+        return 20
+    rng = random.Random(paso * 13 + 3)
+    t = _e(15)
+    paso_y, hueco = int(t * 1.02), int(t * 0.95)
+    f = cargar_fuente(t)
+    columnas, actual, n = [], [], 0
+    for p in palabras:
+        if actual and n + len(p) > 15:
+            columnas.append(actual); actual, n = [], 0
+        actual.append(p); n += len(p) + 1
+    columnas.append(actual)
+    sep = int(t * 2.4)
+    ancho_bloque = (len(columnas) - 1) * sep + t
+    x0 = rng.randint(MARGEN + 10, max(MARGEN + 10, ancho - MARGEN - ancho_bloque))
+    y_max = y_top
+    for ci, col in enumerate(columnas):
+        xc, y = x0 + ci * sep + t // 2, y_top
+        for p in col:
+            fuerte = _es_enfasis(p)
+            for k, c in enumerate(p):
+                w = draw.textbbox((0, 0), c, font=f)[2]
+                dibujar_texto_con_negrita(draw, c, xc - w // 2, y, t, k == 0 or fuerte)
+                y += paso_y
+            y += hueco
+        y_max = max(y_max, y)
+    return y_max - y_top
 
 
 def transformacion_3_escalada(draw, frase, x_centro, y_top, ancho, paso, img=None):
     palabras = frase.split()
     if not palabras:
         return 20
-
-    x_actual = MARGEN
-    tamano_max = 10
-    for i, palabra in enumerate(palabras):
-        tamano = _e(13 + (i / max(1, len(palabras) - 1)) * 15)  # era _e(10..26): mínimo 20px → ahora 26px
-        tamano_max = max(tamano_max, tamano)
-        es_negrita = i > len(palabras) // 2
-
-        fuente = cargar_fuente(int(tamano))
-        bbox = draw.textbbox((0, 0), palabra, font=fuente)
-        ancho_palabra = bbox[2] - bbox[0]
-        if x_actual + ancho_palabra > ancho - MARGEN:
-            break
-
-        dibujar_texto_con_negrita(draw, palabra, x_actual, y_top, int(tamano), es_negrita)
-        x_actual += ancho_palabra + max(14, int(tamano) // 3)
-
-    return int(tamano_max) + 10
+    n = max(1, len(palabras) - 1)
+    items = [(p, int(_e(13 + (i / n) * 13)), i > len(palabras) // 2 or _es_enfasis(p))
+             for i, p in enumerate(palabras)]
+    return _fluir(draw, items, y_top, ancho)
 
 
 def transformacion_4_colapso(draw, frase, x_centro, y_top, ancho, paso, img=None):
     palabras = frase.split()
     if not palabras:
         return 20
-
-    x_actual = MARGEN
-    tamano_max = 6
-    for i, palabra in enumerate(palabras):
-        tamano = _e(26 - (i / max(1, len(palabras) - 1)) * 14)  # era _e(26..6): final 12px → ahora mínimo 24px
-        tamano_max = max(tamano_max, tamano)
-        es_negrita = i < len(palabras) // 3
-
-        fuente = cargar_fuente(int(tamano))
-        bbox = draw.textbbox((0, 0), palabra, font=fuente)
-        ancho_palabra = bbox[2] - bbox[0]
-        if x_actual + ancho_palabra > ancho - MARGEN:
-            break
-
-        dibujar_texto_con_negrita(draw, palabra, x_actual, y_top, int(tamano), es_negrita)
-        x_actual += ancho_palabra + max(14, int(tamano) // 3)
-
-    return int(tamano_max) + 10
+    n = max(1, len(palabras) - 1)
+    items = [(p, int(_e(26 - (i / n) * 13)), i < len(palabras) // 3 or _es_enfasis(p))
+             for i, p in enumerate(palabras)]
+    return _fluir(draw, items, y_top, ancho)
 
 
 def transformacion_5_pliegue(draw, frase, x_centro, y_top, ancho, paso, img=None):
@@ -396,7 +365,7 @@ def transformacion_7_cascada_diagonal(draw, frase, x_centro, y_top, ancho, paso,
         y = y_top + i * alto_palabra
 
         tamano = tamano_base + random.randint(-2, 4)
-        es_negrita = random.random() < 0.35
+        es_negrita = _es_enfasis(palabra) or random.random() < 0.2
 
         fuente = cargar_fuente(tamano)
         bbox = draw.textbbox((0, 0), palabra, font=fuente)
@@ -570,8 +539,9 @@ def transformacion_10_escalera_letras(draw, frase, x_centro, y_top, ancho, paso,
     texto = " ".join(seleccion)
 
     sentido = random.choice([-1, 1])   # -1 sube, 1 baja
-    paso_x = random.randint(8, 16)     # cuánto avanza horizontalmente cada letra
-    paso_y = random.randint(6, 13) * sentido  # cuánto sube/baja cada letra
+    # 28/11: pasos mayores que la letra — antes se montaban unas sobre otras
+    paso_x = random.randint(26, 34)    # cuánto avanza horizontalmente cada letra
+    paso_y = random.randint(16, 26) * sentido  # cuánto sube/baja cada letra
 
     n_chars = max(1, len(texto.replace(' ', '')))
 
@@ -591,7 +561,7 @@ def transformacion_10_escalera_letras(draw, frase, x_centro, y_top, ancho, paso,
 
     y_min, y_max = y, y
     for char in texto:
-        tamano = _e(14 + random.randint(-2, 6))
+        tamano = _e(15 + random.randint(-1, 2))
         es_negrita = random.random() < 0.3
         if x > ancho - MARGEN - 10:
             break
@@ -765,6 +735,68 @@ def generar_segmento_secuencial(frases, indice_frase=0, offset=0,
     nuevo_offset = 0
 
     return img_final, nuevo_indice, nuevo_offset
+
+
+# ============================================================
+# 28/11 — ESTROFA (ver estrofa.py): llamada (lo recibido) + eco (otro verso de
+# las entrevistas, enlazado por una palabra o un tema) + a veces resonancia.
+# Reemplaza la tira que repetía la misma frase 4-5 veces.
+# ============================================================
+# Transformaciones que mantienen la frase entera y en orden (se puede leer):
+LEGIBLES = [transformacion_0_tension, transformacion_1_fragmentacion,
+            transformacion_2_vertical, transformacion_3_escalada,
+            transformacion_4_colapso, transformacion_7_cascada_diagonal]
+PROB_RESONANCIA = 0.3
+ESPACIO_VERSOS = 34
+
+def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None):
+    """Devuelve (imagen, info) con info = dict(eco, puente, modo, versos)."""
+    from estrofa import elegir_eco
+    rng = rng or random.Random()
+    recientes = [e.lower() for e in estado.get("ecos", [])]
+    eco, puente, modo = elegir_eco(texto, frases, recientes, rng,
+                                   estado.get("puentes", [])[-6:])
+    ENFASIS.clear()
+    if puente:
+        ENFASIS.add(puente)
+
+    img = Image.new("RGB", (ancho, 4000), COLOR_FONDO)
+    draw = ImageDraw.Draw(img)
+    if registro is not None:
+        _orig = draw.text
+        def _reg(xy, text, *a, **k):
+            registro.append((int(xy[0]), int(xy[1]), str(text), getattr(k.get("font"), "size", None)))
+            return _orig(xy, text, *a, **k)
+        draw.text = _reg
+
+    def elegir_forma(frase, evitar):
+        opciones = [f for f in LEGIBLES if f is not evitar
+                    and not (f is transformacion_2_vertical and len(frase) > 45)
+                    and not (f is transformacion_7_cascada_diagonal and len(frase.split()) > 9)]
+        return rng.choice(opciones)
+
+    y = 20
+    semilla = rng.randrange(10**6)
+    f1 = elegir_forma(texto, None)
+    y += f1(draw, texto, ancho // 2, y, ancho, semilla, img=img) + ESPACIO_VERSOS
+    f2 = elegir_forma(eco, f1)
+    y += f2(draw, eco, ancho // 2, y, ancho, semilla + 1, img=img)
+    versos = [texto, eco]
+    if puente and rng.random() < PROB_RESONANCIA:
+        palabra = next((p for p in texto.split() if _es_enfasis(p)), None)
+        if palabra:
+            palabra = palabra.strip(",.;:!?¡¿")
+            y += ESPACIO_VERSOS
+            y += transformacion_10_escalera_letras(draw, palabra, ancho // 2, y, ancho, semilla + 2, img=img)
+            versos.append(palabra)
+    ENFASIS.clear()
+    alto = min(y + 20, img.height)
+    img = img.crop((0, 0, ancho, alto))
+    ImageDraw.Draw(img).line([(0, alto - 2), (ancho - 1, alto - 2)], fill=(200, 200, 200), width=1)
+    estado["ecos"] = (estado.get("ecos", []) + [eco])[-30:]
+    if puente:
+        estado["puentes"] = (estado.get("puentes", []) + [puente])[-6:]
+    return img, {"eco": eco, "puente": puente, "modo": modo, "versos": versos}
 
 
 def cargar_o_crear_estado_poema(ruta_estado="estado_poema.json"):

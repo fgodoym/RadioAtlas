@@ -55,6 +55,8 @@ SILENCIO_ENTRE_ENVIOS_SEG = 180  # pausa entre transmisiones
 MAX_BYTES_TEXTO = 72
 
 FRASES_ARCHIVO = "frases.txt"
+# 28/11: montajes hechos solo con trozos textuales de las entrevistas (editable)
+MONTAJES_ARCHIVO = "recombinaciones.txt"
 ESTADO_ARCHIVO = "estado_fsk.json"
 OUTPUT_DIR     = "fsk_output_berenguer"
 
@@ -324,13 +326,38 @@ from collections import deque
 _RECIENTES = deque(maxlen=40)   # recombinaciones enviadas hace poco
 
 
+PROB_MONTAJE = 0.55   # 28/11: con recombinaciones.txt, montaje en vez de deriva/corte
+
+def cargar_montajes(ruta=None):
+    ruta = ruta or os.path.join(os.path.dirname(os.path.abspath(__file__)), MONTAJES_ARCHIVO)
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            return [l.strip() for l in f
+                    if l.strip() and not l.lstrip().startswith("#")
+                    and len(l.strip().encode()) <= MAX_BYTES_TEXTO]
+    except OSError:
+        return []
+
+_MONTAJES = None
+
 def elegir_frase(frases, transiciones, indice):
     """
     Elige la frase a transmitir segun las probabilidades configuradas.
-    Devuelve (frase, tipo) donde tipo es 'LITERAL', 'DERIVA' o 'CORTE'.
+    Devuelve (frase, tipo): 'LITERAL', 'MONTAJE' (si existe recombinaciones.txt)
+    o, sin ese archivo, 'DERIVA' / 'CORTE' automáticos.
     """
+    global _MONTAJES
+    if _MONTAJES is None:
+        _MONTAJES = cargar_montajes()
     literal = frases[indice % len(frases)]
     r = random.random()
+    if _MONTAJES:
+        if r < 1 - PROB_MONTAJE:
+            return literal, "LITERAL"
+        libres = [m for m in _MONTAJES if m.lower() not in _RECIENTES] or _MONTAJES
+        m = random.choice(libres)
+        _RECIENTES.append(m.lower())
+        return m, "MONTAJE"
     if r < PROB_LITERAL:
         return literal, "LITERAL"
     generador, tipo = ((generar_deriva, "DERIVA") if r < PROB_LITERAL + PROB_DERIVA

@@ -6,7 +6,9 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 FR=${1:-$HOME/radioatlas_fsk/textos/frases_supervivencia_cartografia.txt}
 D=$HOME/radioatlas_fsk/sim_local
 rm -rf "$D"; mkdir -p "$D"
-cp "$R"/emisor/transmisor_fsk_v2.py "$R"/receptor/receptor_fsk_v2.py "$R"/receptor/metodo_berenguer_v2.py "$R"/analisis/simular_100.py "$D"/
+cp "$R"/emisor/transmisor_fsk_v2.py "$R"/receptor/receptor_fsk_v2.py "$R"/receptor/metodo_berenguer_v2.py "$R"/receptor/estrofa.py "$R"/analisis/simular_100.py "$D"/
+MO=$HOME/radioatlas_fsk/textos/recombinaciones_supervivencia.txt
+[ -f "$MO" ] && cp "$MO" "$D"/recombinaciones.txt
 cp "$FR" "$D"/frases_supervivencia_cartografia.txt
 cd "$D" && nice "$HOME/radioatlas_fsk/entorno_sim/bin/python" simular_100.py
 ls -la "$D"/simulacion_100.pdf

@@ -67,6 +67,7 @@ from PIL import Image
 from metodo_berenguer_v2 import (
     cargar_frases,
     generar_segmento_secuencial,
+    generar_estrofa,
     cargar_o_crear_estado_poema,
     guardar_estado_poema,
 )
@@ -733,7 +734,7 @@ def _texto_de_tira(elementos, alto):
         lineas.pop(0)
     return lineas
 
-def archivar_tira(texto, crc_ok, png_path, tamano, elementos):
+def archivar_tira(texto, crc_ok, png_path, tamano, elementos, estrofa=None):
     try:
         os.makedirs(ARCHIVO_ROLLO, exist_ok=True)
         # la negrita se dibuja 3 veces corrida 1 px: quedarse con una y marcarla
@@ -751,6 +752,8 @@ def archivar_tira(texto, crc_ok, png_path, tamano, elementos):
         registro = {"fecha": ahora, "crc": crc, "texto": texto,
                     "png": os.path.basename(png_path), "ancho": tamano[0],
                     "alto": tamano[1], "elementos": unicos}
+        if estrofa:                              # 28/11: eco y palabra puente
+            registro["estrofa"] = estrofa
         with open(os.path.join(ARCHIVO_ROLLO, "rollo.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(registro, ensure_ascii=False) + "\n")
             f.flush(); os.fsync(f.fileno())
@@ -792,30 +795,14 @@ def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
         # 27/11 (modo C): sin texto recibido no hay tira — solo se imprime lo que llega.
         log("BERENGUER", "Paquete sin texto: no se imprime.")
         return estado_berenguer
-    elif _random.random() < PROB_REPETIR_FRASE:
-        # MODO REPETICIÓN (25%): todas las transformaciones usan la misma
-        # frase recibida — variaciones tipográficas sobre un único tema.
-        pool = [texto]
-        modo = "REPETICIÓN"
-    else:
-        # MODO POOL (75%): cada transformación usa una frase distinta.
-        # La frase recibida se inyecta en la posición actual del pool
-        # para que aparezca como protagonista en la primera transformación.
-        pool = list(frases_pool)
-        pos = estado_berenguer["indice_frase"] % len(pool)
-        pool[pos] = texto
-        modo = "POOL"
 
-    log("BERENGUER", f"Modo visual: {modo} ({int(PROB_REPETIR_FRASE*100)}% rep / "
-                     f"{int((1-PROB_REPETIR_FRASE)*100)}% pool)")
-
+    # 28/11: ESTROFA — lo recibido una vez + un eco de las mismas entrevistas
+    # (enlazado por una palabra o un tema) + a veces la palabra puente en escalera.
     elementos = []
-    img, nuevo_idx, nuevo_off = generar_segmento_secuencial(
-        pool,
-        indice_frase=estado_berenguer["indice_frase"],
-        offset=0,
-        registro=elementos,
-    )
+    estado = dict(estado_berenguer)
+    img, info = generar_estrofa(texto, frases_pool, estado, registro=elementos)
+    log("BERENGUER", f"Estrofa {info['modo']}: eco «{info['eco']}»"
+                     + (f" · puente «{info['puente']}»" if info["puente"] else ""))
 
     # Guardar PNG
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -823,10 +810,11 @@ def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     png_path = os.path.join(OUTPUT_DIR, f"berenguer_{n:04d}.png")
     img.save(png_path)
     log("BERENGUER", f"Imagen generada: {png_path}")
-    archivar_tira(texto, crc_ok, png_path, img.size, elementos)
+    archivar_tira(texto, crc_ok, png_path, img.size, elementos,
+                  {k: info[k] for k in ("eco", "puente", "modo")})
 
     # ── Display receptor: bloque Berenguer ──
-    idx_trans = estado_berenguer["indice_frase"] % 10
+    idx_trans = estado_berenguer.get("indice_frase", 0) % 10
     print('[BERENGUER_START]', flush=True)
     for linea in berenguer_a_texto(texto, idx_trans):
         print(linea, flush=True)
@@ -834,9 +822,11 @@ def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     imprimir(img)
 
     return {
-        "indice_frase": nuevo_idx,
-        "offset": nuevo_off,
+        "indice_frase": estado_berenguer.get("indice_frase", 0) + 1,
+        "offset": 0,
         "segmento": n + 1,
+        "ecos": estado.get("ecos", []),
+        "puentes": estado.get("puentes", []),
     }
 
 
