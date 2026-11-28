@@ -1,0 +1,13 @@
+# /etc/cron.d/radioatlas — tareas de mantenimiento RadioAtlas (27/11/2026)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Vigía de procesos congelados
+* * * * * root /usr/local/bin/radioatlas-vigia.sh
+# Pantallas según horario
+*/5 * * * * root /usr/local/bin/radioatlas-pantalla.sh
+# Logs en RAM acotados
+*/15 * * * * root /usr/local/bin/radioatlas-recortar-logs.sh
+# Guardar hora de internet en el RTC
+17 * * * * root /usr/local/bin/radioatlas-rtc.sh guardar
+# Reinicio diario antes de abrir (deja todo fresco: USB, memoria, logs)
+45 9 * * * root /sbin/shutdown -r now "reinicio diario RadioAtlas"

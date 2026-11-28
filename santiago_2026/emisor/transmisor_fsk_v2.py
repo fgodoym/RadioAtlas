@@ -36,6 +36,7 @@ import time
 from datetime import datetime, time as dtime
 
 import random
+import re
 import numpy as np
 from scipy.io import wavfile
 
@@ -50,8 +51,12 @@ SAMPLES_POR_SIMBOLO = int(FS / BAUDRATE)  # 882 muestras por bit
 
 SYNC_WORD  = b'\xAB\xCD'   # 2 bytes de sync al inicio de cada mensaje
 SILENCIO_ENTRE_ENVIOS_SEG = 180  # pausa entre transmisiones
+# 27/11: el receptor captura como máximo 17 s → ~75 bytes de texto. Margen: 72.
+MAX_BYTES_TEXTO = 72
 
 FRASES_ARCHIVO = "frases.txt"
+# 28/11: montajes hechos solo con trozos textuales de las entrevistas (editable)
+MONTAJES_ARCHIVO = "recombinaciones.txt"
 ESTADO_ARCHIVO = "estado_fsk.json"
 OUTPUT_DIR     = "fsk_output_berenguer"
 
@@ -73,16 +78,33 @@ def cargar_frases(ruta=FRASES_ARCHIVO):
 
 
 def cargar_estado():
+    # 27/11: tolerante a cortes de luz — si el archivo quedó vacío o a medias,
+    # usar la copia anterior (.bak) en vez de caerse en cada arranque.
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    if os.path.exists(ESTADO_ARCHIVO):
-        with open(ESTADO_ARCHIVO) as f:
-            return json.load(f)
+    for ruta in (ESTADO_ARCHIVO, ESTADO_ARCHIVO + ".bak"):
+        try:
+            with open(ruta) as f:
+                estado = json.load(f)
+            if isinstance(estado, dict) and "indice_frase" in estado and "envio" in estado:
+                return estado
+        except (OSError, ValueError):
+            pass
     return {"indice_frase": 0, "envio": 0}
 
 
 def guardar_estado(estado):
-    with open(ESTADO_ARCHIVO, "w") as f:
+    # 27/11: escritura atómica (tmp + fsync + replace) y copia .bak de la anterior.
+    tmp = ESTADO_ARCHIVO + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(estado, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(ESTADO_ARCHIVO):
+        try:
+            os.replace(ESTADO_ARCHIVO, ESTADO_ARCHIVO + ".bak")
+        except OSError:
+            pass
+    os.replace(tmp, ESTADO_ARCHIVO)
 
 
 # =====================================================================
@@ -191,55 +213,182 @@ def construir_transiciones(frases):
     return tabla
 
 
-def generar_deriva(frases, transiciones, min_pal=4, max_pal=9):
-    """
-    Genera una frase nueva siguiendo una cadena de Markov sobre el corpus.
-    Arranca desde una palabra al azar (preferiblemente de mas de 4 letras,
-    mas carga semantica) y sigue las transiciones del bigram.
-    Si una palabra no tiene continuacion en la tabla, elige al azar del corpus.
-    """
-    todas = [p for f in frases for p in f.split()]
-    candidatos = [p for p in transiciones if len(p) > 4]
-    if not candidatos:
-        candidatos = list(transiciones.keys())
-    palabra = random.choice(candidatos)
-    resultado = [palabra.capitalize()]
-    for _ in range(random.randint(min_pal, max_pal) - 1):
-        clave = palabra.lower()
-        if clave in transiciones and transiciones[clave]:
-            palabra = random.choice(transiciones[clave])
+# 27/11: DERIVA y CORTE rehechos para que siempre armen sentido sin dejar de ser
+# azarosos (antes: Markov palabra a palabra y corte a la mitad exacta → muy incoherentes).
+
+# Palabras que no sirven de puente (demasiado comunes: unirían cualquier cosa)
+VACIAS = set("""a al algo allá aquí así cada como con cuando de del desde donde el
+ella ellos en entre era es esa ese eso esta este esto estos estoy fue ha hay
+la las le les lo los me mi mis muy más nada ni no nos o para pero por qué que
+se si sí sin son su sus te tiene tu tú un una uno unos y ya yo""".split())
+
+# Conectores antes de los cuales se puede cortar una frase (inicio de cláusula)
+# ("que", "como", "para", "con" quedan fuera: casi siempre están en mitad de una idea:
+#  "tengo que", "hay que", "como que", "para mi casa")
+CONECTORES = set("y pero porque cuando si hasta donde mientras aunque".split())
+
+def _limpia(p):
+    return re.sub(r"[^\wáéíóúñü]", "", p.lower())
+
+def _raiz(p):
+    """Raíz simple para que el puente una variantes: trabajo/trabajar/trabajan,
+    calle/calles, aplicación/aplicaciones. Palabras vacías o de <4 letras: None."""
+    w = _limpia(p)
+    if len(w) < 4 or w in VACIAS:
+        return None
+    w = w.translate(str.maketrans("áéíóú", "aeiou"))
+    return w[:5] if len(w) > 5 else w
+
+def _puntos_de_corte(pal):
+    """Índices i (1..n-1) donde puede empezar una cláusula: después de una coma
+    o antes de un conector."""
+    cortes = set()
+    for i in range(1, len(pal)):
+        if pal[i - 1].endswith((",", ";", ":")) or _limpia(pal[i]) in CONECTORES:
+            cortes.add(i)
+    return sorted(cortes)
+
+def _cierre(texto):
+    return texto.rstrip(" ,;:")
+
+def generar_deriva(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
+    """DERIVA por palabra puente: frase A hasta una palabra con carga (≥4 letras,
+    no vacía) que también aparece en otra frase B; sigue con lo que viene
+    después de esa palabra en B. A veces da un segundo salto. Cada tramo es
+    texto original, así que la sintaxis se sostiene; el recorrido es azaroso."""
+    indice = {}
+    for fi, f in enumerate(frases):
+        for pi, p in enumerate(f.split()):
+            r = _raiz(p)
+            if r:
+                indice.setdefault(r, []).append((fi, pi))
+    originales = {f.lower() for f in frases}
+    for _ in range(intentos):
+        fa = random.randrange(len(frases))
+        pa = frases[fa].split()
+        puentes = [(i, _raiz(p)) for i, p in enumerate(pa)
+                   if _raiz(p) and len({f for f, _ in indice[_raiz(p)]}) > 1]
+        if not puentes:
+            continue
+        i, w = random.choice(puentes)
+        otros = [(fb, pb) for fb, pb in indice[w] if fb != fa]
+        if not otros:
+            continue
+        fb, pb = random.choice(otros)
+        resultado = pa[: i + 1] + frases[fb].split()[pb + 1 :]
+        # segundo salto ocasional
+        if random.random() < 0.4 and len(resultado) > i + 2:
+            cola = resultado[i + 1 :]
+            p2 = [(j, _raiz(p)) for j, p in enumerate(cola)
+                  if _raiz(p) and len({f for f, _ in indice[_raiz(p)]}) > 1]
+            if p2:
+                j, w2 = random.choice(p2)
+                o2 = [(fc, pc) for fc, pc in indice[w2] if fc not in (fa, fb)]
+                if o2:
+                    fc, pc = random.choice(o2)
+                    resultado = resultado[: i + 1 + j + 1] + frases[fc].split()[pc + 1 :]
+        texto = _cierre(" ".join(resultado))
+        if i < 1:                                   # cabeza con ≥2 palabras
+            continue
+        if (texto.lower() not in originales and len(resultado) >= 4
+                and len(texto.encode()) <= max_bytes and len(resultado) > i + 1):
+            return texto
+    return None
+
+def generar_corte(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
+    """CORTE por cláusulas: el comienzo de una frase (hasta una coma o un
+    conector) + una cláusula completa de otra frase (desde una coma o un
+    conector hasta el final)."""
+    originales = {f.lower() for f in frases}
+    for _ in range(intentos):
+        f1, f2 = random.sample(frases, 2)
+        p1, p2 = f1.split(), f2.split()
+        c1, c2 = _puntos_de_corte(p1), _puntos_de_corte(p2)
+        if not c1 or not c2:
+            continue
+        c1 = [i for i in c1 if i >= 3]                  # cabeza con ≥3 palabras
+        c2 = [j for j in c2 if len(p2) - j >= 3]        # cola con ≥3 palabras
+        if not c1 or not c2:
+            continue
+        i, j = random.choice(c1), random.choice(c2)
+        cabeza = _cierre(" ".join(p1[:i]))
+        cola = " ".join(p2[j:])
+        if p2[j - 1].endswith(","):
+            texto = f"{cabeza}, {cola}"
         else:
-            palabra = random.choice(todas)
-        resultado.append(palabra)
-    return " ".join(resultado)
+            texto = f"{cabeza} {cola}"
+        if texto.lower() not in originales and len(texto.encode()) <= max_bytes and len(texto.split()) >= 4:
+            return texto
+    return None
 
 
-def generar_corte(frases):
-    """
-    Genera una frase nueva por cut-up: primera mitad de una frase +
-    segunda mitad de otra distinta.
-    Tecnica inspirada en Burroughs y en el espiritu de Berenguer.
-    """
-    if len(frases) < 2:
-        return random.choice(frases)
-    f1, f2 = random.sample(frases, 2)
-    p1, p2 = f1.split(), f2.split()
-    nueva = p1[: len(p1) // 2] + p2[len(p2) // 2 :]
-    return " ".join(nueva) if nueva else random.choice(frases)
+from collections import deque
+_RECIENTES = deque(maxlen=300)  # 28/11: líneas enviadas hace poco (~2 días); antes 40
+MEMORIA_POETICA = "memoria_poetica.json"   # moldes/cosas/líneas recientes, sobrevive al reinicio
 
+
+PROB_MONTAJE = 0.55   # 28/11: con recombinaciones.txt, montaje en vez de deriva/corte
+
+def cargar_montajes(ruta=None):
+    ruta = ruta or os.path.join(os.path.dirname(os.path.abspath(__file__)), MONTAJES_ARCHIVO)
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            return [l.strip() for l in f
+                    if l.strip() and not l.lstrip().startswith("#")
+                    and len(l.strip().encode()) <= MAX_BYTES_TEXTO]
+    except OSError:
+        return []
+
+_MONTAJES = None
+PROB_LITERAL_POETICA = 0.25   # el resto: líneas nuevas (MOLDE ~70 % / UNION ~30 %)
+try:
+    import poetica as _POETICA
+except ImportError:
+    _POETICA = None
 
 def elegir_frase(frases, transiciones, indice):
     """
     Elige la frase a transmitir segun las probabilidades configuradas.
-    Devuelve (frase, tipo) donde tipo es 'LITERAL', 'DERIVA' o 'CORTE'.
+    Devuelve (frase, tipo): 'LITERAL', 'MONTAJE' (si existe recombinaciones.txt)
+    o, sin ese archivo, 'DERIVA' / 'CORTE' automáticos.
     """
+    global _MONTAJES
+    if _MONTAJES is None:
+        _MONTAJES = cargar_montajes()
+        if _POETICA:
+            d = _POETICA.cargar_memoria(MEMORIA_POETICA)
+            _RECIENTES.extend(d.get("lineas", [])[-300:])
+    literal = frases[indice % len(frases)]
     r = random.random()
+    # 28/11 (2): gramática con huecos de las entrevistas (poetica.py)
+    if _POETICA:
+        if r < PROB_LITERAL_POETICA:
+            return literal, "LITERAL"
+        for _ in range(12):
+            t, tipo, _ = _POETICA.generar(random, max_bytes=MAX_BYTES_TEXTO)
+            if t.lower() not in _RECIENTES:
+                _RECIENTES.append(t.lower())
+                _POETICA.guardar_memoria(MEMORIA_POETICA, {"lineas": list(_RECIENTES)})
+                return t, tipo
+        return literal, "LITERAL"
+    if _MONTAJES:
+        if r < 1 - PROB_MONTAJE:
+            return literal, "LITERAL"
+        libres = [m for m in _MONTAJES if m.lower() not in _RECIENTES] or _MONTAJES
+        m = random.choice(libres)
+        _RECIENTES.append(m.lower())
+        return m, "MONTAJE"
     if r < PROB_LITERAL:
-        return frases[indice % len(frases)], "LITERAL"
-    elif r < PROB_LITERAL + PROB_DERIVA:
-        return generar_deriva(frases, transiciones), "DERIVA"
-    else:
-        return generar_corte(frases), "CORTE"
+        return literal, "LITERAL"
+    generador, tipo = ((generar_deriva, "DERIVA") if r < PROB_LITERAL + PROB_DERIVA
+                       else (generar_corte, "CORTE"))
+    # 28/11: no repetir una recombinación de los últimos ~40 envíos (~2 h)
+    for _ in range(12):
+        f = generador(frases)
+        if f and f.lower() not in _RECIENTES:
+            _RECIENTES.append(f.lower())
+            return f, tipo
+    return literal, "LITERAL"
 
 
 # =====================================================================
@@ -254,11 +403,26 @@ def reproducir(audio: np.ndarray, ruta_wav: str):
     if not reproductor:
         raise RuntimeError("No se encontró paplay ni aplay.")
     print(f"[Audio] Reproduciendo con {reproductor} ({len(audio)/FS:.1f}s)")
-    subprocess.run([reproductor, ruta_wav], check=True)
+    # 27/11: tope de tiempo — si la salida de audio se cuelga, el error hace que
+    # systemd reinicie el transmisor en vez de quedar esperando para siempre.
+    subprocess.run([reproductor, ruta_wav], check=True, timeout=len(audio) / FS + 30)
+
+
+
+def recortar_a_bytes(texto: str, maximo: int = MAX_BYTES_TEXTO) -> str:
+    """Recorta en el último espacio antes de 'maximo' bytes UTF-8 (las derivas
+    pueden armar frases más largas que las del texto base)."""
+    if len(texto.encode("utf-8")) <= maximo:
+        return texto
+    corto = texto.encode("utf-8")[:maximo].decode("utf-8", errors="ignore")
+    if " " in corto:
+        corto = corto[: corto.rfind(" ")]
+    return corto.rstrip(" ,;:")
 
 
 def enviar_frase(texto: str, numero: int, tipo: str = "LITERAL"):
     """Codifica y envía una frase como audio FSK."""
+    texto = recortar_a_bytes(texto)
     print(f"\n[ENVÍO #{numero}] [{tipo}] '{texto[:60]}{'...' if len(texto)>60 else ''}'")
     audio = texto_a_audio(texto)
     duracion = len(audio) / FS
@@ -272,16 +436,45 @@ def enviar_frase(texto: str, numero: int, tipo: str = "LITERAL"):
 # =====================================================================
 # VENTANA HORARIA
 # =====================================================================
+HORARIO_ARCHIVO = "/home/qzzk/horario_radioatlas.conf"
+
+def _horario():
+    """27/11: INICIO/FIN desde HORARIO_ARCHIVO (se relee siempre: se puede
+    cambiar sin reiniciar). Si falta o está mal, usa HORA_INICIO/HORA_FIN."""
+    try:
+        conf = {}
+        with open(HORARIO_ARCHIVO) as f:
+            for l in f:
+                if "=" in l and not l.lstrip().startswith("#"):
+                    k, v = l.split("=", 1)
+                    conf[k.strip().upper()] = v.strip()
+        hoy = datetime.now().strftime("%Y-%m-%d")   # excepciones: FIN_AAAA-MM-DD
+        dia = ("lun", "mar", "mie", "jue", "vie", "sab", "dom")[datetime.now().weekday()]
+        if dia in conf.get("CERRADO_DIAS", "").replace(" ", "").split(",") or \
+           hoy in conf.get("CERRADO_FECHAS", "").replace(" ", "").split(","):
+            return None                               # día cerrado
+        return (datetime.strptime(conf.get(f"INICIO_{hoy}", conf["INICIO"]), "%H:%M").time(),
+                datetime.strptime(conf.get(f"FIN_{hoy}", conf["FIN"]), "%H:%M").time())
+    except Exception:
+        return HORA_INICIO, HORA_FIN
+
+
 def dentro_de_ventana():
+    h = _horario()
+    if h is None:                                     # día cerrado
+        return False
+    ini, fin = h
     ahora = datetime.now().time()
-    return HORA_INICIO <= ahora <= HORA_FIN
+    return ini <= ahora <= fin
 
 
 def esperar_ventana():
     if dentro_de_ventana():
         return
-    print(f"[{datetime.now().strftime('%H:%M')}] Fuera de ventana "
-          f"({HORA_INICIO.strftime('%H:%M')}–{HORA_FIN.strftime('%H:%M')}). Esperando...")
+    h = _horario()
+    ini, fin = h if h else (HORA_INICIO, HORA_INICIO)
+    print(f"[{datetime.now().strftime('%H:%M')}] Fuera de ventana{' (día cerrado)' if h is None else ''} "
+          f"({ini.strftime('%H:%M')}–{fin.strftime('%H:%M')}). Esperando...", flush=True)
     while not dentro_de_ventana():
         time.sleep(30)
 

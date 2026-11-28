@@ -37,9 +37,10 @@ class ArecordStream:
         self._bpb      = blocksize * channels * self._BYTES
         alsa_dev       = f'hw:{device},0' if isinstance(device, int) else str(device)
         self._proc     = _subprocess.Popen(
-            ['arecord', '-D', alsa_dev, '-f', 'S32_LE',
+            ['arecord', '-D', alsa_dev, '-f', 'S32_LE', '-B', '1000000',  # búfer 1 s: evita perder muestras si la CPU se atrasa (27/11)
+            
              '-r', str(samplerate), '-c', str(channels), '-t', 'raw'],
-            stdout=_subprocess.PIPE, stderr=_subprocess.DEVNULL)
+            stdout=_subprocess.PIPE, stderr=open("/tmp/arecord_receptor.log", "a"))  # overruns visibles (27/11)
     def read(self, frames):
         import numpy as _np
         need = frames * self.channels * self._BYTES
@@ -66,6 +67,7 @@ from PIL import Image
 from metodo_berenguer_v2 import (
     cargar_frases,
     generar_segmento_secuencial,
+    generar_estrofa,
     cargar_o_crear_estado_poema,
     guardar_estado_poema,
 )
@@ -109,7 +111,7 @@ LEN_MAX = 200                        # paquetes con LEN mayor se descartan (fals
 # cuando esté disponible). Índice 1 en sounddevice, 2 canales estéreo.
 # Si cambia tras un reinicio, verificar con:
 #   python3 -c "import sounddevice as sd; print(sd.query_devices())"
-DISPOSITIVO_ENTRADA = 2
+DISPOSITIVO_ENTRADA = "hw:CARD=ZEDi8,DEV=0"  # por nombre: el número de tarjeta cambia al reiniciar (27/11)
 CANALES_ENTRADA = 2
 
 # --- Impresora térmica USB (confirmada con lsusb: ID 0483:5720) ---
@@ -141,7 +143,7 @@ INVERTIR_PARA_PAPEL_CAIDO = True
 # El complemento (1 - PROB_REPETIR_FRASE) es la probabilidad de que cada
 # transformación use una frase distinta del pool (comportamiento nuevo).
 # Rango recomendado: 0.20–0.30 para que la repetición sea rara pero aparezca.
-PROB_REPETIR_FRASE = 0.25
+PROB_REPETIR_FRASE = 1.0   # 27/11: modo C — cada tira usa solo lo recibido (antes 0.25)
 
 OUTPUT_DIR = "sstv_recibido"
 ESTADO_BERENGUER = os.path.join(OUTPUT_DIR, "estado_berenguer.json")
@@ -160,9 +162,10 @@ REGISTRO_RECEPCIONES = os.path.expanduser("~/registro_recepciones.tsv")
 
 def registrar(estado, texto=""):
     try:
-        limpio = (texto or "").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+        limpio = (texto or "").replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x00", "")
         with open(REGISTRO_RECEPCIONES, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"{datetime.now().isoformat(timespec='seconds')}\t{estado}\t{limpio}\n")
+            f.flush(); os.fsync(f.fileno())
     except Exception as e:
         log("REGISTRO", f"no se pudo escribir: {e}")
 
@@ -171,7 +174,7 @@ def berenguer_a_texto(texto, idx):
     palabras = texto.split()
     if not palabras:
         return [texto]
-    t = idx % 10
+    t = (0, 1, 2, 3, 4, 6, 7, 8, 9)[idx % 9]   # 27/11: sin la 5 (palabras invertidas)
     if t == 0:
         n, pk = len(palabras), len(palabras) // 2
         return [' '.join(w.upper() if i == pk else w.lower() for i, w in enumerate(palabras))]
@@ -617,10 +620,49 @@ def conectar_impresora():
     return Usb(IMPRESORA_VENDOR_ID, IMPRESORA_PRODUCT_ID, **kwargs)
 
 
+HORARIO_ARCHIVO = "/home/qzzk/horario_radioatlas.conf"
+
+def en_horario():
+    """27/11: horario de sala (INICIO=HH:MM / FIN=HH:MM en HORARIO_ARCHIVO,
+    se relee en cada llamada: se puede cambiar sin reiniciar). Si el archivo
+    falta o está mal, se considera abierto (mejor imprimir que no imprimir)."""
+    try:
+        conf = {}
+        with open(HORARIO_ARCHIVO) as f:
+            for l in f:
+                if '=' in l and not l.lstrip().startswith('#'):
+                    k, v = l.split('=', 1)
+                    conf[k.strip().upper()] = v.strip()
+        hoy = datetime.now().strftime('%Y-%m-%d')   # excepciones: FIN_AAAA-MM-DD
+        dia = ("lun", "mar", "mie", "jue", "vie", "sab", "dom")[datetime.now().weekday()]
+        if dia in conf.get('CERRADO_DIAS', '').replace(' ', '').split(',') or \
+           hoy in conf.get('CERRADO_FECHAS', '').replace(' ', '').split(','):
+            return False                              # día cerrado
+        ini = datetime.strptime(conf.get(f'INICIO_{hoy}', conf['INICIO']), '%H:%M').time()
+        fin = datetime.strptime(conf.get(f'FIN_{hoy}', conf['FIN']), '%H:%M').time()
+        ahora = datetime.now().time()
+        return ini <= ahora <= fin
+    except Exception:
+        return True
+
+
 def imprimir(imagen):
+    # 27/11: la impresora a veces se desconecta y re-enumera por USB al abrirla
+    # (dmesg: USB disconnect + new device en el mismo segundo) → reintentar.
     if not IMPRIMIR_AUTOMATICAMENTE:
         log("IMPRESIÓN", "Omitida.")
         return
+    if not en_horario():
+        log("IMPRESIÓN", "Omitida: fuera del horario de sala.")
+        return
+    for intento in range(1, 4):
+        if _imprimir_una_vez(imagen, intento):
+            return
+        time.sleep(4)
+    log("IMPRESIÓN", "❌ Sin impresión tras 3 intentos.")
+
+
+def _imprimir_una_vez(imagen, intento):
     try:
         impresora = conectar_impresora()
         w, h = imagen.size
@@ -657,15 +699,80 @@ def imprimir(imagen):
             impresora.cut()
         impresora.close()
         w_f, h_f = img_final.size
-        log("IMPRESIÓN", f"✅ Impreso ({w_f}×{h_f} dots)")
+        log("IMPRESIÓN", f"✅ Impreso ({w_f}×{h_f} dots)" + (f" (intento {intento})" if intento > 1 else ""))
+        return True
     except Exception as e:
-        log("IMPRESIÓN", f"❌ Error: {e}")
+        log("IMPRESIÓN", f"❌ Error intento {intento}: {e}")
+        return False
+
+
+# =====================================================================
+# ARCHIVO DEL ROLLO (27/11) — para una publicación posterior
+# =====================================================================
+# Cada tira impresa queda en tres formas:
+#   · sstv_recibido/berenguer_NNNN.png  → la imagen exacta que se imprimió
+#   · archivo_rollo/rollo.jsonl         → una línea por tira: fecha, CRC, texto,
+#                                         y cada palabra/letra con x, y y tamaño
+#                                         (permite rearmar la composición)
+#   · archivo_rollo/rollo.txt           → el rollo completo en texto plano,
+#                                         con la disposición aproximada de lo impreso
+ARCHIVO_ROLLO = os.path.expanduser("~/archivo_rollo")
+_PX_COL, _PX_FILA, _COLS = 8, 22, 72      # 576 puntos = 72 columnas de 1 mm
+
+def _texto_de_tira(elementos, alto):
+    grilla = [[" "] * _COLS for _ in range(alto // _PX_FILA + 2)]
+    for x, y, t, tam in elementos:
+        f = max(0, min(len(grilla) - 1, round(y / _PX_FILA)))
+        c = max(0, x // _PX_COL)
+        for k, ch in enumerate(t):
+            if c + k < _COLS and grilla[f][c + k] == " ":
+                grilla[f][c + k] = ch
+    lineas = ["".join(l).rstrip() for l in grilla]
+    while lineas and not lineas[-1]:
+        lineas.pop()
+    while lineas and not lineas[0]:
+        lineas.pop(0)
+    return lineas
+
+def archivar_tira(texto, crc_ok, png_path, tamano, elementos, estrofa=None):
+    try:
+        os.makedirs(ARCHIVO_ROLLO, exist_ok=True)
+        # la negrita se dibuja 3 veces corrida 1 px: quedarse con una y marcarla
+        unicos = []
+        for x, y, t, tam in elementos:
+            previo = next((u for u in unicos if u["t"] == t and u["tam"] == tam
+                           and abs(u["x"] - x) <= 1 and abs(u["y"] - y) <= 1), None)
+            if previo:
+                previo["negrita"] = True
+                previo["x"], previo["y"] = min(previo["x"], x), min(previo["y"], y)
+            else:
+                unicos.append({"x": x, "y": y, "t": t, "tam": tam, "negrita": False})
+        ahora = datetime.now().isoformat(timespec="seconds")
+        crc = "CRC_OK" if crc_ok else ("CRC_FALLA" if crc_ok is not None else "?")
+        registro = {"fecha": ahora, "crc": crc, "texto": texto,
+                    "png": os.path.basename(png_path), "ancho": tamano[0],
+                    "alto": tamano[1], "elementos": unicos}
+        if estrofa:                              # 28/11: eco y palabra puente
+            registro["estrofa"] = estrofa
+        with open(os.path.join(ARCHIVO_ROLLO, "rollo.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+            f.flush(); os.fsync(f.fileno())
+        lineas = _texto_de_tira([(u["x"], u["y"], u["t"], u["tam"]) for u in unicos], tamano[1])
+        with open(os.path.join(ARCHIVO_ROLLO, "rollo.txt"), "a", encoding="utf-8") as f:
+            f.write(f"\n── {ahora.replace('T', ' ')} · {crc} · {os.path.basename(png_path)} "
+                    + "─" * 10 + "\n")
+            f.write("\n".join(lineas) + "\n")
+            f.flush(); os.fsync(f.fileno())
+        with open(png_path, "rb") as f:          # que la imagen quede grabada ya
+            os.fsync(f.fileno())
+    except Exception as e:
+        log("ARCHIVO", f"no se pudo archivar la tira: {e}")
 
 
 # =====================================================================
 # PIPELINE PRINCIPAL
 # =====================================================================
-def procesar_texto(texto, frases_pool, estado_berenguer):
+def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     """
     Recibe el texto decodificado, genera el segmento visual Berenguer y lo
     imprime. El texto recibido es el único material del segmento: se despliega
@@ -685,31 +792,17 @@ def procesar_texto(texto, frases_pool, estado_berenguer):
     import random as _random
 
     if not texto.strip():
-        # Sin payload útil: usar pool completo para no interrumpir el rollo
-        pool = list(frases_pool)
-        modo = "POOL"
-    elif _random.random() < PROB_REPETIR_FRASE:
-        # MODO REPETICIÓN (25%): todas las transformaciones usan la misma
-        # frase recibida — variaciones tipográficas sobre un único tema.
-        pool = [texto]
-        modo = "REPETICIÓN"
-    else:
-        # MODO POOL (75%): cada transformación usa una frase distinta.
-        # La frase recibida se inyecta en la posición actual del pool
-        # para que aparezca como protagonista en la primera transformación.
-        pool = list(frases_pool)
-        pos = estado_berenguer["indice_frase"] % len(pool)
-        pool[pos] = texto
-        modo = "POOL"
+        # 27/11 (modo C): sin texto recibido no hay tira — solo se imprime lo que llega.
+        log("BERENGUER", "Paquete sin texto: no se imprime.")
+        return estado_berenguer
 
-    log("BERENGUER", f"Modo visual: {modo} ({int(PROB_REPETIR_FRASE*100)}% rep / "
-                     f"{int((1-PROB_REPETIR_FRASE)*100)}% pool)")
-
-    img, nuevo_idx, nuevo_off = generar_segmento_secuencial(
-        pool,
-        indice_frase=estado_berenguer["indice_frase"],
-        offset=0,
-    )
+    # 28/11: ESTROFA — lo recibido una vez + un eco de las mismas entrevistas
+    # (enlazado por una palabra o un tema) + a veces la palabra puente en escalera.
+    elementos = []
+    estado = dict(estado_berenguer)
+    img, info = generar_estrofa(texto, frases_pool, estado, registro=elementos)
+    log("BERENGUER", f"Estrofa {info['modo']}: eco «{info['eco']}»"
+                     + (f" · puente «{info['puente']}»" if info["puente"] else ""))
 
     # Guardar PNG
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -717,20 +810,22 @@ def procesar_texto(texto, frases_pool, estado_berenguer):
     png_path = os.path.join(OUTPUT_DIR, f"berenguer_{n:04d}.png")
     img.save(png_path)
     log("BERENGUER", f"Imagen generada: {png_path}")
+    archivar_tira(texto, crc_ok, png_path, img.size, elementos,
+                  {k: info[k] for k in ("eco", "puente", "modo", "flujo")})
 
     # ── Display receptor: bloque Berenguer ──
-    idx_trans = estado_berenguer["indice_frase"] % 10
+    idx_trans = estado_berenguer.get("indice_frase", 0) % 10
     print('[BERENGUER_START]', flush=True)
     for linea in berenguer_a_texto(texto, idx_trans):
         print(linea, flush=True)
     print('[BERENGUER_END]', flush=True)
     imprimir(img)
 
-    return {
-        "indice_frase": nuevo_idx,
-        "offset": nuevo_off,
-        "segmento": n + 1,
-    }
+    # 28/11: se conserva todo el estado del flujo (ruta, racha, cosa previa, ecos…)
+    nuevo = dict(estado)
+    nuevo.update({"indice_frase": estado_berenguer.get("indice_frase", 0) + 1,
+                  "offset": 0, "segmento": n + 1})
+    return nuevo
 
 
 # =====================================================================
@@ -833,7 +928,7 @@ if __name__ == "__main__":
                 log("CRC", "✅ CRC OK — texto íntegro.")
             registrar("CRC_OK" if crc_ok else "CRC_FALLA", texto)
 
-            estado_berenguer = procesar_texto(texto, frases_pool, estado_berenguer)
+            estado_berenguer = procesar_texto(texto, frases_pool, estado_berenguer, crc_ok)
             guardar_estado_poema(estado_berenguer, ESTADO_BERENGUER)
 
     except KeyboardInterrupt:

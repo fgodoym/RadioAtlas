@@ -49,8 +49,10 @@ LOG_FILE = "/tmp/receptor.log"
 
 POLL_MS          = 120      # intervalo de lectura del log (ms)
 LOG_IDLE_SECS    = 20       # segundos sin actividad → entra en ASCII art
+LOG_TAIL_BYTES   = 64_000   # al arrancar, historia = últimos 64 KB del log
+LOG_MAX_LINES    = 400      # líneas guardadas en memoria (en pantalla caben ~53)
 
-ASCII_BUILD_SECS = 120.0    # segundos para revelar imagen ASCII
+ASCII_BUILD_SECS = 80.0     # segundos para revelar imagen ASCII (27/11: 120→80, parejo con el emisor)
 ASCII_HOLD_SECS  = 60       # hold imagen completa antes de volver al terminal
 ASCII_ROWS       = 68
 ASCII_COLS       = 75
@@ -100,7 +102,9 @@ STATE_ASCII     = 'ascii'
 class _State:
     """Estado mutable compartido entre read_log() y el bucle principal."""
     log_lines      = []          # todas las líneas visibles (filtradas)
-    raw_count      = 0           # líneas sin filtrar ya leídas (para detectar las nuevas)
+    raw_count      = 0           # (sin uso desde 27/11: lectura incremental por log_pos)
+    log_pos        = 0           # bytes del log ya leídos
+    log_rest       = b''         # línea incompleta al final de la última lectura
     log_key        = None        # (size, mtime) del archivo
     log_changed    = 0.0         # timestamp de la última línea activa
 
@@ -125,32 +129,40 @@ def read_log(visible_rows):
     - Detecta bloques [BERENGUER_START]…[BERENGUER_END].
     Devuelve lista de las últimas visible_rows líneas (para dibujar).
     """
+    # 27/11: lectura incremental por posición en el archivo. Antes releía el log
+    # completo (~750 KB, 12 000 líneas) cada vez que cambiaba, o sea cada segundo.
     try:
         st  = os.stat(LOG_FILE)
         key = (st.st_size, st.st_mtime)
         if key == S.log_key:
             return S.log_lines[-visible_rows:]
 
-        with open(LOG_FILE, errors='replace') as f:
-            raw = f.readlines()
-
-        first_read = (S.log_key is None)
-        # Contar contra las líneas SIN filtrar: log_lines excluye los marcadores
-        # BERENGUER y hacía releer el último bloque en cada línea nueva del log.
-        prev_count = S.raw_count
-        new_all = [l.rstrip('\n').replace('\x00', '') for l in raw if l.strip() and 'nohup' not in l]
-
-        # Primera lectura: mostrar líneas históricas pero no marcarlas como "activas"
-        if first_read:
-            added = []
+        # Arranque, o el log fue recortado (cron radioatlas-recortar-log):
+        # tomar solo la cola como historia, sin marcarla como "activa".
+        reinicio = (S.log_key is None) or (st.st_size < S.log_pos)
+        if reinicio:
+            desde = max(0, st.st_size - LOG_TAIL_BYTES)
+            S.log_rest = b''
         else:
-            added = new_all[prev_count:] if len(new_all) >= prev_count else new_all
+            desde = S.log_pos
+        with open(LOG_FILE, 'rb') as f:
+            f.seek(desde)
+            chunk = f.read()
+        S.log_pos = desde + len(chunk)
+        partes = (S.log_rest + chunk).split(b'\n')
+        S.log_rest = partes.pop()            # línea incompleta: esperar al resto
+        if reinicio and desde > 0:
+            partes = partes[1:]              # la primera viene cortada
+        nuevas = [l.decode('utf-8', errors='replace').replace('\x00', '')
+                  for l in partes]
+        nuevas = [l for l in nuevas if l.strip() and 'nohup' not in l]
+
+        added = [] if reinicio else nuevas
 
         # Líneas filtradas para mostrar (excluimos marcadores internos)
-        visible = [l for l in new_all
+        visible = [l for l in nuevas
                    if '[BERENGUER_START]' not in l and '[BERENGUER_END]' not in l]
-        S.log_lines = visible
-        S.raw_count = len(new_all)
+        S.log_lines = (visible if reinicio else S.log_lines + visible)[-LOG_MAX_LINES:]
         S.log_key   = key
 
         # Parsear líneas nuevas
@@ -285,22 +297,48 @@ class BerenguerBuilder:
 
 # ── Render helpers ──────────────────────────────────────────────────────────────
 
-def wrap_line(line, cols):
-    """Parte una línea larga en segmentos de 'cols' caracteres."""
-    out = []
-    while len(line) > cols:
-        out.append(line[:cols])
-        line = line[cols:]
+_wrap_cache = {}
+
+def wrap_line(line, cols, font=None, maxw=None):
+    """Parte una línea larga. Con font+maxw corta por ancho real en píxeles
+    (27/11: la fuente interna es proporcional; cortar por 'cols' caracteres
+    dejaba el texto sin usar todo el ancho). Resultado en caché por línea."""
+    if font is None or maxw is None:
+        out = []
+        while len(line) > cols:
+            out.append(line[:cols])
+            line = line[cols:]
+        out.append(line)
+        return out
+    hit = _wrap_cache.get(line)
+    if hit is not None:
+        return hit
+    clave, out = line, []
+    while font.size(line)[0] > maxw and len(line) > 1:
+        lo, hi = 1, len(line)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.size(line[:mid])[0] <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(line[:lo])
+        line = line[lo:]
     out.append(line)
+    if len(_wrap_cache) > 3000:
+        _wrap_cache.clear()
+    _wrap_cache[clave] = out
     return out
 
 
 def render_terminal(screen, font, S, cols, rows, ch, cw, cursor_on, now):
     """Dibuja el estado TERMINAL: log + estimación de señal."""
-    # Envolver líneas largas
+    # Envolver líneas largas — solo las últimas 'rows' (27/11: antes envolvía
+    # el log entero en cada cuadro, ~45 ms con 12 000 líneas en la Pi 3)
     wrapped = []
-    for line in S.log_lines:
-        wrapped.extend(wrap_line(line, cols))
+    maxw = screen.get_width() - 8 - cw      # margen para el cursor █
+    for line in S.log_lines[-rows:]:
+        wrapped.extend(wrap_line(line, cols, font, maxw))
 
     next_est = estimate_next()
     if next_est:
@@ -330,8 +368,8 @@ def render_berenguer(screen, font, S, builder, cols, rows, ch, cursor_on):
 
     # Cabecera: últimas líneas del log antes del bloque
     log_wrap = []
-    for line in S.log_lines:
-        log_wrap.extend(wrap_line(line, cols))
+    for line in S.log_lines[-header_n:]:
+        log_wrap.extend(wrap_line(line, cols, font, screen.get_width() - 8))
     header_lines = log_wrap[-header_n:]
 
     y = 4
@@ -421,16 +459,16 @@ def main():
     print(f"[display_receptor] resolución: {W}×{H}", flush=True)
 
     # Fuente terminal
-    FONT_SIZE = max(12, H // 42)
-    F   = pygame.font.SysFont("monospace", FONT_SIZE)
+    FONT_SIZE = max(12, H // 40)
+    F   = pygame.font.Font(None, FONT_SIZE)  # fuente interna fija = emisor 49x53 (27/11)
     cw  = F.size("A")[0]
     ch  = F.get_height() + 2
     cols = max(1, (W - 8) // cw)
     rows = max(1, (H - 8) // ch)
 
     # Fuente ASCII art (más pequeña)
-    ART_FONT_SIZE = max(7, H // 78)
-    FA    = pygame.font.SysFont("monospace", ART_FONT_SIZE)
+    ART_FONT_SIZE = max(8, H // 72)
+    FA    = pygame.font.Font(None, ART_FONT_SIZE)  # fuente interna fija = emisor 49x53 (27/11)
     art_ch = FA.get_height()
 
     # ── Cargar imágenes ASCII color ──────────────────────────────────────────
@@ -565,7 +603,7 @@ def main():
             render_ascii(screen, FA, ascii_builder, W, H, art_ch, cursor_on)
 
         pygame.display.flip()
-        clock.tick(30)
+        clock.tick(12)   # 27/11: 30→12 fps para liberar CPU durante la captura
 
     pygame.quit()
 

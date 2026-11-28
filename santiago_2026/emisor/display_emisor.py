@@ -87,6 +87,31 @@ def read_log(n):
             _log_lines = ["esperando transmisor..."]
     return _log_lines[-n:]
 
+_wrap_cache = {}
+
+def wrap_px(font, line, maxw):
+    """Parte una línea por ancho real en píxeles (27/11: la fuente interna es
+    proporcional; cortar por número de caracteres no usaba todo el ancho)."""
+    hit = _wrap_cache.get(line)
+    if hit is not None:
+        return hit
+    clave, out = line, []
+    while font.size(line)[0] > maxw and len(line) > 1:
+        lo, hi = 1, len(line)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.size(line[:mid])[0] <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(line[:lo])
+        line = line[lo:]
+    out.append(line)
+    if len(_wrap_cache) > 3000:
+        _wrap_cache.clear()
+    _wrap_cache[clave] = out
+    return out
+
 # ── PIL fallback ───────────────────────────────────────────────────────────────
 def image_to_ascii(path, cols, rows):
     try:
@@ -182,7 +207,7 @@ def main():
 
     # Fuente terminal
     FONT_SIZE = max(12, H // 40)
-    F  = pygame.font.SysFont("monospace", FONT_SIZE)
+    F  = pygame.font.Font(None, FONT_SIZE)  # fuente interna fija 49x53 (27/11)
     cw = F.size("A")[0]
     ch = F.get_height() + 2
     cols = max(1, (W - 8) // cw)
@@ -191,7 +216,7 @@ def main():
 
     # Fuente ASCII txt
     ART_FONT_SIZE = max(8, H // 72)
-    FA     = pygame.font.SysFont("monospace", ART_FONT_SIZE)
+    FA     = pygame.font.Font(None, ART_FONT_SIZE)  # fuente interna fija 49x53 (27/11)
     art_cw = FA.size("A")[0]
     art_ch = FA.get_height()
     art_cols = max(1, W // art_cw)
@@ -295,13 +320,11 @@ def main():
             # ── TERMINAL ──────────────────────────────────────────────────────
             # Wrap líneas largas en vez de cortarlas
             wrapped = []
-            for line in _log_lines:
+            maxw = W - 8 - cw                 # margen para el cursor █
+            for line in _log_lines[-rows:]:   # 27/11: solo lo visible
                 if not line:
                     continue
-                while len(line) > cols:
-                    wrapped.append(line[:cols])
-                    line = line[cols:]
-                wrapped.append(line)
+                wrapped.extend(wrap_px(F, line, maxw))
             visible = wrapped[-rows:]
             y = 4
             for i, line in enumerate(visible):
