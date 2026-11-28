@@ -161,9 +161,10 @@ REGISTRO_RECEPCIONES = os.path.expanduser("~/registro_recepciones.tsv")
 
 def registrar(estado, texto=""):
     try:
-        limpio = (texto or "").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+        limpio = (texto or "").replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x00", "")
         with open(REGISTRO_RECEPCIONES, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"{datetime.now().isoformat(timespec='seconds')}\t{estado}\t{limpio}\n")
+            f.flush(); os.fsync(f.fileno())
     except Exception as e:
         log("REGISTRO", f"no se pudo escribir: {e}")
 
@@ -752,11 +753,15 @@ def archivar_tira(texto, crc_ok, png_path, tamano, elementos):
                     "alto": tamano[1], "elementos": unicos}
         with open(os.path.join(ARCHIVO_ROLLO, "rollo.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+            f.flush(); os.fsync(f.fileno())
         lineas = _texto_de_tira([(u["x"], u["y"], u["t"], u["tam"]) for u in unicos], tamano[1])
         with open(os.path.join(ARCHIVO_ROLLO, "rollo.txt"), "a", encoding="utf-8") as f:
             f.write(f"\n── {ahora.replace('T', ' ')} · {crc} · {os.path.basename(png_path)} "
                     + "─" * 10 + "\n")
             f.write("\n".join(lineas) + "\n")
+            f.flush(); os.fsync(f.fileno())
+        with open(png_path, "rb") as f:          # que la imagen quede grabada ya
+            os.fsync(f.fileno())
     except Exception as e:
         log("ARCHIVO", f"no se pudo archivar la tira: {e}")
 

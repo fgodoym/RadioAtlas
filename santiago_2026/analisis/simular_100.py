@@ -43,4 +43,7 @@ paginas.append(pag)
 paginas[0].save("simulacion_100.pdf", save_all=True, append_images=paginas[1:], resolution=150)
 mm = [a / 8 for a in alturas]
 print(f"tiras: {len(mm)} · largo promedio {sum(mm)/len(mm):.0f} mm · mín {min(mm):.0f} · máx {max(mm):.0f} · total {sum(mm)/1000:.1f} m")
+import os as _os
+with open("simulacion_100.pdf", "rb") as _f: _os.fsync(_f.fileno())
+_os.sync()
 print(f"páginas PDF: {len(paginas)}")
