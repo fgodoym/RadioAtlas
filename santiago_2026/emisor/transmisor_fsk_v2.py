@@ -318,8 +318,9 @@ def _horario():
                 if "=" in l and not l.lstrip().startswith("#"):
                     k, v = l.split("=", 1)
                     conf[k.strip().upper()] = v.strip()
-        return (datetime.strptime(conf["INICIO"], "%H:%M").time(),
-                datetime.strptime(conf["FIN"], "%H:%M").time())
+        hoy = datetime.now().strftime("%Y-%m-%d")   # excepciones: FIN_AAAA-MM-DD
+        return (datetime.strptime(conf.get(f"INICIO_{hoy}", conf["INICIO"]), "%H:%M").time(),
+                datetime.strptime(conf.get(f"FIN_{hoy}", conf["FIN"]), "%H:%M").time())
     except Exception:
         return HORA_INICIO, HORA_FIN
 

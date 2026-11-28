@@ -631,8 +631,9 @@ def en_horario():
                 if '=' in l and not l.lstrip().startswith('#'):
                     k, v = l.split('=', 1)
                     conf[k.strip().upper()] = v.strip()
-        ini = datetime.strptime(conf['INICIO'], '%H:%M').time()
-        fin = datetime.strptime(conf['FIN'], '%H:%M').time()
+        hoy = datetime.now().strftime('%Y-%m-%d')   # excepciones: FIN_AAAA-MM-DD
+        ini = datetime.strptime(conf.get(f'INICIO_{hoy}', conf['INICIO']), '%H:%M').time()
+        fin = datetime.strptime(conf.get(f'FIN_{hoy}', conf['FIN']), '%H:%M').time()
         ahora = datetime.now().time()
         return ini <= ahora <= fin
     except Exception:
