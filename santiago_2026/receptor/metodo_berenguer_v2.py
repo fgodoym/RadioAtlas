@@ -612,7 +612,7 @@ TRANSFORMACIONES = [
     transformacion_2_vertical,
     transformacion_3_escalada,
     transformacion_4_colapso,
-    transformacion_5_pliegue,
+    # transformacion_5_pliegue,   # 27/11: fuera — la mitad de la frase quedaba boca abajo
     transformacion_7_cascada_diagonal,
     transformacion_8_palabras_dispersas,
     transformacion_9_mesostico,
@@ -636,7 +636,7 @@ def dibujar_frase(draw, frase, y_top, ancho, paso, img=None):
 # ============================================================
 def generar_segmento_secuencial(frases, indice_frase=0, offset=0,
                                  alto_objetivo=ALTO_SEGMENTO, ancho=ANCHO,
-                                 separador=True):
+                                 separador=True, registro=None):
     """
     Genera UN segmento de (ancho × alto_objetivo) en resolución nativa de
     la impresora (ancho=576 dots por defecto), continuando exactamente donde
@@ -667,6 +667,17 @@ def generar_segmento_secuencial(frases, indice_frase=0, offset=0,
 
     img = Image.new("RGB", (ancho, canvas_alto), COLOR_FONDO)
     draw = ImageDraw.Draw(img)
+
+    # 27/11: archivo para publicación — si se pasa una lista en `registro`, se
+    # anota cada texto dibujado con su posición (x, y en puntos) y tamaño.
+    if registro is not None:
+        _text_original = draw.text
+        def _text_registrado(xy, text, *a, **k):
+            fuente = k.get("font")
+            registro.append((int(xy[0]), int(xy[1]), str(text),
+                             getattr(fuente, "size", None)))
+            return _text_original(xy, text, *a, **k)
+        draw.text = _text_registrado
 
     y_cursor = PAD_V - offset   # el contenido arranca 20px desde arriba
     idx = indice_frase

@@ -36,6 +36,7 @@ import time
 from datetime import datetime, time as dtime
 
 import random
+import re
 import numpy as np
 from scipy.io import wavfile
 
@@ -50,6 +51,8 @@ SAMPLES_POR_SIMBOLO = int(FS / BAUDRATE)  # 882 muestras por bit
 
 SYNC_WORD  = b'\xAB\xCD'   # 2 bytes de sync al inicio de cada mensaje
 SILENCIO_ENTRE_ENVIOS_SEG = 180  # pausa entre transmisiones
+# 27/11: el receptor captura como máximo 17 s → ~75 bytes de texto. Margen: 72.
+MAX_BYTES_TEXTO = 72
 
 FRASES_ARCHIVO = "frases.txt"
 ESTADO_ARCHIVO = "estado_fsk.json"
@@ -208,41 +211,113 @@ def construir_transiciones(frases):
     return tabla
 
 
-def generar_deriva(frases, transiciones, min_pal=4, max_pal=9):
-    """
-    Genera una frase nueva siguiendo una cadena de Markov sobre el corpus.
-    Arranca desde una palabra al azar (preferiblemente de mas de 4 letras,
-    mas carga semantica) y sigue las transiciones del bigram.
-    Si una palabra no tiene continuacion en la tabla, elige al azar del corpus.
-    """
-    todas = [p for f in frases for p in f.split()]
-    candidatos = [p for p in transiciones if len(p) > 4]
-    if not candidatos:
-        candidatos = list(transiciones.keys())
-    palabra = random.choice(candidatos)
-    resultado = [palabra.capitalize()]
-    for _ in range(random.randint(min_pal, max_pal) - 1):
-        clave = palabra.lower()
-        if clave in transiciones and transiciones[clave]:
-            palabra = random.choice(transiciones[clave])
+# 27/11: DERIVA y CORTE rehechos para que siempre armen sentido sin dejar de ser
+# azarosos (antes: Markov palabra a palabra y corte a la mitad exacta → muy incoherentes).
+
+# Palabras que no sirven de puente (demasiado comunes: unirían cualquier cosa)
+VACIAS = set("""a al algo allá aquí así cada como con cuando de del desde donde el
+ella ellos en entre era es esa ese eso esta este esto estos estoy fue ha hay
+la las le les lo los me mi mis muy más nada ni no nos o para pero por qué que
+se si sí sin son su sus te tiene tu tú un una uno unos y ya yo""".split())
+
+# Conectores antes de los cuales se puede cortar una frase (inicio de cláusula)
+# ("que", "como", "para", "con" quedan fuera: casi siempre están en mitad de una idea:
+#  "tengo que", "hay que", "como que", "para mi casa")
+CONECTORES = set("y pero porque cuando si hasta donde mientras aunque".split())
+
+def _limpia(p):
+    return re.sub(r"[^\wáéíóúñü]", "", p.lower())
+
+def _raiz(p):
+    """Raíz simple para que el puente una variantes: trabajo/trabajar/trabajan,
+    calle/calles, aplicación/aplicaciones. Palabras vacías o de <4 letras: None."""
+    w = _limpia(p)
+    if len(w) < 4 or w in VACIAS:
+        return None
+    w = w.translate(str.maketrans("áéíóú", "aeiou"))
+    return w[:5] if len(w) > 5 else w
+
+def _puntos_de_corte(pal):
+    """Índices i (1..n-1) donde puede empezar una cláusula: después de una coma
+    o antes de un conector."""
+    cortes = set()
+    for i in range(1, len(pal)):
+        if pal[i - 1].endswith((",", ";", ":")) or _limpia(pal[i]) in CONECTORES:
+            cortes.add(i)
+    return sorted(cortes)
+
+def _cierre(texto):
+    return texto.rstrip(" ,;:")
+
+def generar_deriva(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
+    """DERIVA por palabra puente: frase A hasta una palabra con carga (≥4 letras,
+    no vacía) que también aparece en otra frase B; sigue con lo que viene
+    después de esa palabra en B. A veces da un segundo salto. Cada tramo es
+    texto original, así que la sintaxis se sostiene; el recorrido es azaroso."""
+    indice = {}
+    for fi, f in enumerate(frases):
+        for pi, p in enumerate(f.split()):
+            r = _raiz(p)
+            if r:
+                indice.setdefault(r, []).append((fi, pi))
+    originales = {f.lower() for f in frases}
+    for _ in range(intentos):
+        fa = random.randrange(len(frases))
+        pa = frases[fa].split()
+        puentes = [(i, _raiz(p)) for i, p in enumerate(pa)
+                   if _raiz(p) and len({f for f, _ in indice[_raiz(p)]}) > 1]
+        if not puentes:
+            continue
+        i, w = random.choice(puentes)
+        otros = [(fb, pb) for fb, pb in indice[w] if fb != fa]
+        if not otros:
+            continue
+        fb, pb = random.choice(otros)
+        resultado = pa[: i + 1] + frases[fb].split()[pb + 1 :]
+        # segundo salto ocasional
+        if random.random() < 0.4 and len(resultado) > i + 2:
+            cola = resultado[i + 1 :]
+            p2 = [(j, _raiz(p)) for j, p in enumerate(cola)
+                  if _raiz(p) and len({f for f, _ in indice[_raiz(p)]}) > 1]
+            if p2:
+                j, w2 = random.choice(p2)
+                o2 = [(fc, pc) for fc, pc in indice[w2] if fc not in (fa, fb)]
+                if o2:
+                    fc, pc = random.choice(o2)
+                    resultado = resultado[: i + 1 + j + 1] + frases[fc].split()[pc + 1 :]
+        texto = _cierre(" ".join(resultado))
+        if i < 1:                                   # cabeza con ≥2 palabras
+            continue
+        if (texto.lower() not in originales and len(resultado) >= 4
+                and len(texto.encode()) <= max_bytes and len(resultado) > i + 1):
+            return texto
+    return None
+
+def generar_corte(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
+    """CORTE por cláusulas: el comienzo de una frase (hasta una coma o un
+    conector) + una cláusula completa de otra frase (desde una coma o un
+    conector hasta el final)."""
+    originales = {f.lower() for f in frases}
+    for _ in range(intentos):
+        f1, f2 = random.sample(frases, 2)
+        p1, p2 = f1.split(), f2.split()
+        c1, c2 = _puntos_de_corte(p1), _puntos_de_corte(p2)
+        if not c1 or not c2:
+            continue
+        c1 = [i for i in c1 if i >= 3]                  # cabeza con ≥3 palabras
+        c2 = [j for j in c2 if len(p2) - j >= 3]        # cola con ≥3 palabras
+        if not c1 or not c2:
+            continue
+        i, j = random.choice(c1), random.choice(c2)
+        cabeza = _cierre(" ".join(p1[:i]))
+        cola = " ".join(p2[j:])
+        if p2[j - 1].endswith(","):
+            texto = f"{cabeza}, {cola}"
         else:
-            palabra = random.choice(todas)
-        resultado.append(palabra)
-    return " ".join(resultado)
-
-
-def generar_corte(frases):
-    """
-    Genera una frase nueva por cut-up: primera mitad de una frase +
-    segunda mitad de otra distinta.
-    Tecnica inspirada en Burroughs y en el espiritu de Berenguer.
-    """
-    if len(frases) < 2:
-        return random.choice(frases)
-    f1, f2 = random.sample(frases, 2)
-    p1, p2 = f1.split(), f2.split()
-    nueva = p1[: len(p1) // 2] + p2[len(p2) // 2 :]
-    return " ".join(nueva) if nueva else random.choice(frases)
+            texto = f"{cabeza} {cola}"
+        if texto.lower() not in originales and len(texto.encode()) <= max_bytes and len(texto.split()) >= 4:
+            return texto
+    return None
 
 
 def elegir_frase(frases, transiciones, indice):
@@ -250,13 +325,16 @@ def elegir_frase(frases, transiciones, indice):
     Elige la frase a transmitir segun las probabilidades configuradas.
     Devuelve (frase, tipo) donde tipo es 'LITERAL', 'DERIVA' o 'CORTE'.
     """
+    literal = frases[indice % len(frases)]
     r = random.random()
     if r < PROB_LITERAL:
-        return frases[indice % len(frases)], "LITERAL"
+        return literal, "LITERAL"
     elif r < PROB_LITERAL + PROB_DERIVA:
-        return generar_deriva(frases, transiciones), "DERIVA"
+        f = generar_deriva(frases)
+        return (f, "DERIVA") if f else (literal, "LITERAL")
     else:
-        return generar_corte(frases), "CORTE"
+        f = generar_corte(frases)
+        return (f, "CORTE") if f else (literal, "LITERAL")
 
 
 # =====================================================================
@@ -276,8 +354,6 @@ def reproducir(audio: np.ndarray, ruta_wav: str):
     subprocess.run([reproductor, ruta_wav], check=True, timeout=len(audio) / FS + 30)
 
 
-# 27/11: el receptor captura como máximo 17 s → ~75 bytes de texto. Margen: 72.
-MAX_BYTES_TEXTO = 72
 
 def recortar_a_bytes(texto: str, maximo: int = MAX_BYTES_TEXTO) -> str:
     """Recorta en el último espacio antes de 'maximo' bytes UTF-8 (las derivas

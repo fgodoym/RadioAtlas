@@ -142,7 +142,7 @@ INVERTIR_PARA_PAPEL_CAIDO = True
 # El complemento (1 - PROB_REPETIR_FRASE) es la probabilidad de que cada
 # transformación use una frase distinta del pool (comportamiento nuevo).
 # Rango recomendado: 0.20–0.30 para que la repetición sea rara pero aparezca.
-PROB_REPETIR_FRASE = 0.25
+PROB_REPETIR_FRASE = 1.0   # 27/11: modo C — cada tira usa solo lo recibido (antes 0.25)
 
 OUTPUT_DIR = "sstv_recibido"
 ESTADO_BERENGUER = os.path.join(OUTPUT_DIR, "estado_berenguer.json")
@@ -172,7 +172,7 @@ def berenguer_a_texto(texto, idx):
     palabras = texto.split()
     if not palabras:
         return [texto]
-    t = idx % 10
+    t = (0, 1, 2, 3, 4, 6, 7, 8, 9)[idx % 9]   # 27/11: sin la 5 (palabras invertidas)
     if t == 0:
         n, pk = len(palabras), len(palabras) // 2
         return [' '.join(w.upper() if i == pk else w.lower() for i, w in enumerate(palabras))]
@@ -701,9 +701,66 @@ def _imprimir_una_vez(imagen, intento):
 
 
 # =====================================================================
+# ARCHIVO DEL ROLLO (27/11) — para una publicación posterior
+# =====================================================================
+# Cada tira impresa queda en tres formas:
+#   · sstv_recibido/berenguer_NNNN.png  → la imagen exacta que se imprimió
+#   · archivo_rollo/rollo.jsonl         → una línea por tira: fecha, CRC, texto,
+#                                         y cada palabra/letra con x, y y tamaño
+#                                         (permite rearmar la composición)
+#   · archivo_rollo/rollo.txt           → el rollo completo en texto plano,
+#                                         con la disposición aproximada de lo impreso
+ARCHIVO_ROLLO = os.path.expanduser("~/archivo_rollo")
+_PX_COL, _PX_FILA, _COLS = 8, 22, 72      # 576 puntos = 72 columnas de 1 mm
+
+def _texto_de_tira(elementos, alto):
+    grilla = [[" "] * _COLS for _ in range(alto // _PX_FILA + 2)]
+    for x, y, t, tam in elementos:
+        f = max(0, min(len(grilla) - 1, round(y / _PX_FILA)))
+        c = max(0, x // _PX_COL)
+        for k, ch in enumerate(t):
+            if c + k < _COLS and grilla[f][c + k] == " ":
+                grilla[f][c + k] = ch
+    lineas = ["".join(l).rstrip() for l in grilla]
+    while lineas and not lineas[-1]:
+        lineas.pop()
+    while lineas and not lineas[0]:
+        lineas.pop(0)
+    return lineas
+
+def archivar_tira(texto, crc_ok, png_path, tamano, elementos):
+    try:
+        os.makedirs(ARCHIVO_ROLLO, exist_ok=True)
+        # la negrita se dibuja 3 veces corrida 1 px: quedarse con una y marcarla
+        unicos = []
+        for x, y, t, tam in elementos:
+            previo = next((u for u in unicos if u["t"] == t and u["tam"] == tam
+                           and abs(u["x"] - x) <= 1 and abs(u["y"] - y) <= 1), None)
+            if previo:
+                previo["negrita"] = True
+                previo["x"], previo["y"] = min(previo["x"], x), min(previo["y"], y)
+            else:
+                unicos.append({"x": x, "y": y, "t": t, "tam": tam, "negrita": False})
+        ahora = datetime.now().isoformat(timespec="seconds")
+        crc = "CRC_OK" if crc_ok else ("CRC_FALLA" if crc_ok is not None else "?")
+        registro = {"fecha": ahora, "crc": crc, "texto": texto,
+                    "png": os.path.basename(png_path), "ancho": tamano[0],
+                    "alto": tamano[1], "elementos": unicos}
+        with open(os.path.join(ARCHIVO_ROLLO, "rollo.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+        lineas = _texto_de_tira([(u["x"], u["y"], u["t"], u["tam"]) for u in unicos], tamano[1])
+        with open(os.path.join(ARCHIVO_ROLLO, "rollo.txt"), "a", encoding="utf-8") as f:
+            f.write(f"\n── {ahora.replace('T', ' ')} · {crc} · {os.path.basename(png_path)} "
+                    + "─" * 10 + "\n")
+            f.write("\n".join(lineas) + "\n")
+    except Exception as e:
+        log("ARCHIVO", f"no se pudo archivar la tira: {e}")
+
+
+# =====================================================================
 # PIPELINE PRINCIPAL
 # =====================================================================
-def procesar_texto(texto, frases_pool, estado_berenguer):
+def procesar_texto(texto, frases_pool, estado_berenguer, crc_ok=None):
     """
     Recibe el texto decodificado, genera el segmento visual Berenguer y lo
     imprime. El texto recibido es el único material del segmento: se despliega
@@ -723,9 +780,9 @@ def procesar_texto(texto, frases_pool, estado_berenguer):
     import random as _random
 
     if not texto.strip():
-        # Sin payload útil: usar pool completo para no interrumpir el rollo
-        pool = list(frases_pool)
-        modo = "POOL"
+        # 27/11 (modo C): sin texto recibido no hay tira — solo se imprime lo que llega.
+        log("BERENGUER", "Paquete sin texto: no se imprime.")
+        return estado_berenguer
     elif _random.random() < PROB_REPETIR_FRASE:
         # MODO REPETICIÓN (25%): todas las transformaciones usan la misma
         # frase recibida — variaciones tipográficas sobre un único tema.
@@ -743,10 +800,12 @@ def procesar_texto(texto, frases_pool, estado_berenguer):
     log("BERENGUER", f"Modo visual: {modo} ({int(PROB_REPETIR_FRASE*100)}% rep / "
                      f"{int((1-PROB_REPETIR_FRASE)*100)}% pool)")
 
+    elementos = []
     img, nuevo_idx, nuevo_off = generar_segmento_secuencial(
         pool,
         indice_frase=estado_berenguer["indice_frase"],
         offset=0,
+        registro=elementos,
     )
 
     # Guardar PNG
@@ -755,6 +814,7 @@ def procesar_texto(texto, frases_pool, estado_berenguer):
     png_path = os.path.join(OUTPUT_DIR, f"berenguer_{n:04d}.png")
     img.save(png_path)
     log("BERENGUER", f"Imagen generada: {png_path}")
+    archivar_tira(texto, crc_ok, png_path, img.size, elementos)
 
     # ── Display receptor: bloque Berenguer ──
     idx_trans = estado_berenguer["indice_frase"] % 10
@@ -871,7 +931,7 @@ if __name__ == "__main__":
                 log("CRC", "✅ CRC OK — texto íntegro.")
             registrar("CRC_OK" if crc_ok else "CRC_FALLA", texto)
 
-            estado_berenguer = procesar_texto(texto, frases_pool, estado_berenguer)
+            estado_berenguer = procesar_texto(texto, frases_pool, estado_berenguer, crc_ok)
             guardar_estado_poema(estado_berenguer, ESTADO_BERENGUER)
 
     except KeyboardInterrupt:
