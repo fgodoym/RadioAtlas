@@ -323,7 +323,8 @@ def generar_corte(frases, max_bytes=MAX_BYTES_TEXTO, intentos=60):
 
 
 from collections import deque
-_RECIENTES = deque(maxlen=40)   # recombinaciones enviadas hace poco
+_RECIENTES = deque(maxlen=300)  # 28/11: líneas enviadas hace poco (~2 días); antes 40
+MEMORIA_POETICA = "memoria_poetica.json"   # moldes/cosas/líneas recientes, sobrevive al reinicio
 
 
 PROB_MONTAJE = 0.55   # 28/11: con recombinaciones.txt, montaje en vez de deriva/corte
@@ -354,6 +355,9 @@ def elegir_frase(frases, transiciones, indice):
     global _MONTAJES
     if _MONTAJES is None:
         _MONTAJES = cargar_montajes()
+        if _POETICA:
+            d = _POETICA.cargar_memoria(MEMORIA_POETICA)
+            _RECIENTES.extend(d.get("lineas", [])[-300:])
     literal = frases[indice % len(frases)]
     r = random.random()
     # 28/11 (2): gramática con huecos de las entrevistas (poetica.py)
@@ -364,6 +368,7 @@ def elegir_frase(frases, transiciones, indice):
             t, tipo, _ = _POETICA.generar(random, max_bytes=MAX_BYTES_TEXTO)
             if t.lower() not in _RECIENTES:
                 _RECIENTES.append(t.lower())
+                _POETICA.guardar_memoria(MEMORIA_POETICA, {"lineas": list(_RECIENTES)})
                 return t, tipo
         return literal, "LITERAL"
     if _MONTAJES:

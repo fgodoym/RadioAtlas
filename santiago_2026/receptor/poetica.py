@@ -136,10 +136,14 @@ def llenar(molde, rng, forzar=None, evitar=()):
     usadas, primera = [], [None]
     # no meter en el molde una cosa que ya nombra ("al compañero" → no "el compañero")
     evitar = tuple(evitar) + tuple(c[0] for c in COSAS
-                                   if c[0].split()[-1].lower() in molde.lower().split())
+                                   if c[0].split()[-1].lower() in
+                                   [w.strip(",.;:") for w in molde.lower().split()])
 
     def cosa(restr, tema=None):
         pool = [c for c in COSAS if c[0] not in evitar and c[0] not in usadas]
+        frescas = [c for c in pool if c[0] not in _COSAS_RECIENTES]
+        if frescas and not forzar:
+            pool = frescas
         if tema:
             pool = [c for c in pool if c[3] == tema]
         if restr == "fs":
@@ -157,6 +161,7 @@ def llenar(molde, rng, forzar=None, evitar=()):
         if tipo == "C":
             c = cosa(restr, tema)
             usadas.append(c[0])
+            _COSAS_RECIENTES.append(c[0])
             if primera[0] is None:
                 primera[0] = c
             return c[0]
@@ -178,8 +183,46 @@ def llenar(molde, rng, forzar=None, evitar=()):
     return t, usadas
 
 
+# ------------------------------------------------------------
+# REPARTO (28/11, versión Santiago 2026). Con el texto actual (40 moldes, 43
+# cosas) en 3 meses cada molde saldría ~290 veces y algunas líneas >100 veces.
+# Como el material es acotado, en vez de sumar variedad real se REPARTE mejor:
+#  · un molde no vuelve hasta pasados MEMORIA_MOLDES usos de otros moldes
+#  · una cosa no vuelve hasta pasadas MEMORIA_COSAS líneas
+#  · la memoria se guarda en disco (sobrevive al reinicio diario)
+# En versiones futuras con más texto base estas memorias se pueden achicar.
+# Ver docs/NOTAS_VERSION_SANTIAGO_2026.md.
+# ------------------------------------------------------------
 from collections import deque
-_ULTIMOS = deque(maxlen=12)   # no repetir molde en las últimas 12 líneas
+import json, os
+MEMORIA_MOLDES = 28           # de 40: casi una vuelta completa antes de repetir
+MEMORIA_COSAS = 18
+_ULTIMOS = deque(maxlen=MEMORIA_MOLDES)
+_COSAS_RECIENTES = deque(maxlen=MEMORIA_COSAS)
+
+
+def cargar_memoria(ruta):
+    try:
+        with open(ruta) as f:
+            d = json.load(f)
+        _ULTIMOS.extend(d.get("moldes", [])[-MEMORIA_MOLDES:])
+        _COSAS_RECIENTES.extend(d.get("cosas", [])[-MEMORIA_COSAS:])
+        return d
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_memoria(ruta, extra=None):
+    d = {"moldes": list(_ULTIMOS), "cosas": list(_COSAS_RECIENTES)}
+    d.update(extra or {})
+    tmp = ruta + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(d, f, ensure_ascii=False)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, ruta)
+    except OSError:
+        pass
 
 
 def generar(rng, max_bytes=72, forzar=None, tipo=None):
@@ -194,9 +237,14 @@ def generar(rng, max_bytes=72, forzar=None, tipo=None):
             _ULTIMOS.append(m)
             t, us = llenar(m, rng, forzar)
         else:
-            m = rng.choice([x for x in MOLDES if len(x.split()) <= 8])
+            cortos = [x for x in MOLDES if len(x.split()) <= 8]
+            m = rng.choice([x for x in cortos if x not in _ULTIMOS] or cortos)
+            _ULTIMOS.append(m)
             a, us = llenar(m, rng, forzar)
-            b = rng.choice([x for x in BREVES if x.lower() not in a.lower()])
+            llenas = {w.strip(",").lower() for w in a.split() if len(w.strip(",")) >= 4}
+            sin_eco = [x for x in BREVES if x.lower() not in a.lower()
+                       and not (llenas & {w.strip(",").lower() for w in x.split()})]
+            b = rng.choice(sin_eco or BREVES)
             if rng.random() < 0.5:
                 t = f"{a}, {_minus(b)}"
             else:

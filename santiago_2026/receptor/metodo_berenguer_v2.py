@@ -976,7 +976,11 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
                     espacios=None):
     """Devuelve (imagen, info) con info = dict(eco, puente, modo, versos)."""
     from estrofa import eco_poetico
+    import poetica as _po
     rng = rng or random.Random()
+    if "memoria" in estado and not _po._ULTIMOS:      # tras un reinicio
+        _po._ULTIMOS.extend(estado["memoria"].get("moldes", []))
+        _po._COSAS_RECIENTES.extend(estado["memoria"].get("cosas", []))
     recientes = [e.lower() for e in estado.get("ecos", [])]
     if eco_fijo:
         eco, puente, modo = eco_fijo
@@ -1039,9 +1043,10 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
     alto = min(y + 20, img.height)
     img = img.crop((0, 0, ancho, alto))
     ImageDraw.Draw(img).line([(0, alto - 2), (ancho - 1, alto - 2)], fill=(200, 200, 200), width=1)
-    estado["ecos"] = (estado.get("ecos", []) + [eco])[-30:]
+    estado["ecos"] = (estado.get("ecos", []) + [eco])[-100:]   # 28/11: antes 30 (reparto)
     if puente:
         estado["puentes"] = (estado.get("puentes", []) + [puente])[-6:]
+    estado["memoria"] = {"moldes": list(_po._ULTIMOS), "cosas": list(_po._COSAS_RECIENTES)}
     if puente:
         estado["cosa"] = puente
         from estrofa import raiz as _raiz
