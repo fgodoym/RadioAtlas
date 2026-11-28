@@ -87,7 +87,53 @@ FRASES_POR_DEFECTO = [
 # ============================================================
 # CARGA DE FUENTE Y FRASES
 # ============================================================
-def cargar_fuente(tamano):
+# ============================================================
+# 28/11 — ESTILOS TIPOGRÁFICOS por rol dentro de la estrofa.
+# llamada = lo que llega · eco = la respuesta · hilo = la cosa que viaja
+# letras = columnas verticales y escalera. Sin negrita falsa (antes se
+# dibujaba 3 veces corrida 1 px): el énfasis va por tamaño o por tipografía.
+# Archivos en ./fonts (licencia OFL, ver LICENCIA_*.txt).
+# ============================================================
+ESTILOS = {
+    "voz": {"llamada": "IBMPlexSans-Regular.ttf", "eco": "IBMPlexSans-Light.ttf",
+            "hilo": "IBMPlexSans-Italic.ttf", "letras": "IBMPlexMono-Regular.ttf"},
+    "ticket": {"llamada": "IBMPlexMono-Regular.ttf", "eco": "EBGaramond12-Regular.otf",
+               "hilo": "EBGaramond12-Italic.otf", "letras": "IBMPlexMono-Regular.ttf"},
+    "entrevista": {"llamada": "IBMPlexSerif-Regular.ttf", "eco": "IBMPlexSans-Light.ttf",
+                   "hilo": "IBMPlexMono-Italic.ttf", "letras": "IBMPlexSerif-Regular.ttf"},
+    "transcripcion": {"llamada": "CourierPrime-Regular.otf", "eco": "CourierPrime-Regular.otf",
+                      "hilo": "CourierPrime-Italic.otf", "letras": "CourierPrime-Regular.otf"},
+}
+ESTILO = os.environ.get("RADIOATLAS_ESTILO", "ticket")
+ROL = None          # lo fija generar_estrofa; None = comportamiento antiguo (DejaVu)
+
+def _archivo_rol(rol):
+    e = ESTILOS.get(ESTILO)
+    if not e or rol is None:
+        return None
+    ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", e.get(rol, ""))
+    return ruta if os.path.exists(ruta) else None
+
+def fuente_para(palabra, tamano):
+    """Fuente según el rol actual; la palabra hilo va en la tipografía de hilo."""
+    if ROL is not None and _es_enfasis(palabra):
+        return cargar_fuente(tamano, _archivo_rol("hilo"))
+    return cargar_fuente(tamano)
+
+_CACHE_FUENTES = {}
+
+def cargar_fuente(tamano, archivo=None):
+    archivo = archivo or _archivo_rol(ROL)
+    if archivo and "Garamond" in archivo:
+        tamano = tamano * 1.2      # Garamond tiene el ojo chico: se iguala a las otras
+    clave = (int(tamano), archivo)
+    if clave not in _CACHE_FUENTES:
+        _CACHE_FUENTES[clave] = (ImageFont.truetype(archivo, max(1, int(tamano)))
+                                 if archivo else _cargar_fuente_base(tamano))
+    return _CACHE_FUENTES[clave]
+
+
+def _cargar_fuente_base(tamano):
     rutas_posibles = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -131,7 +177,10 @@ def cargar_frases(ruta="frases.txt"):
 # ============================================================
 # DIBUJO DE TEXTO
 # ============================================================
-def dibujar_texto_con_negrita(draw, texto, x, y, tamano, es_negrita=False, color=COLOR_TEXTO):
+def dibujar_texto_con_negrita(draw, texto, x, y, tamano, es_negrita=False, color=COLOR_TEXTO, anchor=None):
+    if ROL is not None and ESTILO in ESTILOS:
+        draw.text((x, y), texto, fill=COLOR_NEGRITA, font=fuente_para(texto, tamano), anchor=anchor)
+        return
     fuente = cargar_fuente(tamano)
     if es_negrita:
         draw.text((x + 1, y), texto, fill=COLOR_NEGRITA, font=fuente)
@@ -169,19 +218,29 @@ def _palabra_fuerte(palabras, rng):
     return rng.choice(llenas) if llenas else rng.randrange(len(palabras))
 
 def _fluir(draw, items, y_top, ancho, x0=MARGEN, interlinea=8):
-    """Dibuja (palabra, tamaño, negrita) de izquierda a derecha y salta de
-    línea cuando no cabe. Devuelve la altura usada."""
-    x, y, alto = x0, y_top, 0
+    """Dibuja (palabra, tamaño, negrita) de izquierda a derecha, salta de línea
+    cuando no cabe, y alinea cada línea por su LÍNEA BASE (antes se alineaba
+    por arriba: las palabras grandes quedaban más abajo y la línea parecía una
+    escalerita). Devuelve la altura usada."""
+    lineas, linea, x = [], [], x0
     for palabra, t, b in items:
-        f = cargar_fuente(t)
-        w = draw.textbbox((0, 0), palabra, font=f)[2]
-        if x > x0 and x + w > ancho - MARGEN:
-            y += alto + interlinea
-            x, alto = x0, 0
-        dibujar_texto_con_negrita(draw, palabra, x, y, t, b)
-        x += w + max(16, t // 2)
-        alto = max(alto, int(t * 1.2))
-    return y + alto - y_top + 6
+        f = fuente_para(palabra, t)
+        w = draw.textlength(palabra, font=f)
+        if linea and x + w > ancho - MARGEN:
+            lineas.append(linea); linea, x = [], x0
+        linea.append((palabra, t, b, x, f))
+        x += w + max(14, int(t * 0.38))
+    if linea:
+        lineas.append(linea)
+    y = y_top
+    for ln in lineas:
+        asc = max(f.getmetrics()[0] for *_, f in ln)
+        desc = max(f.getmetrics()[1] for *_, f in ln)
+        base = y + asc
+        for palabra, t, b, xx, f in ln:
+            dibujar_texto_con_negrita(draw, palabra, xx, base, t, b, anchor="ls")
+        y = base + desc + interlinea
+    return y - y_top + 4
 
 
 def transformacion_0_tension(draw, frase, x_centro, y_top, ancho, paso, img=None):
@@ -190,8 +249,9 @@ def transformacion_0_tension(draw, frase, x_centro, y_top, ancho, paso, img=None
         return 20
     rng = random.Random(paso * 7)
     k = _palabra_fuerte(palabras, rng)
-    items = [(p, _e(22 + rng.randint(0, 4)) if i == k else _e(13 + rng.randint(0, 3)), i == k)
-             for i, p in enumerate(palabras)]
+    # 28/11: dos tamaños, no uno al azar por palabra (la línea "temblaba")
+    base, alto = _e(14), _e(23 + rng.randint(0, 3))
+    items = [(p, alto if i == k else base, i == k) for i, p in enumerate(palabras)]
     return _fluir(draw, items, y_top, ancho)
 
 
@@ -229,6 +289,9 @@ def transformacion_2_vertical(draw, frase, x_centro, y_top, ancho, paso, img=Non
     rng = random.Random(paso * 13 + 3)
     t = _e(15)
     paso_y, hueco = int(t * 1.02), int(t * 0.95)
+    _rol_previo = globals()["ROL"]
+    if _rol_previo is not None:
+        globals()["ROL"] = "letras"
     f = cargar_fuente(t)
     columnas, actual, n = [], [], 0
     for p in palabras:
@@ -245,11 +308,16 @@ def transformacion_2_vertical(draw, frase, x_centro, y_top, ancho, paso, img=Non
         for p in col:
             fuerte = _es_enfasis(p)
             for k, c in enumerate(p):
-                w = draw.textbbox((0, 0), c, font=f)[2]
-                dibujar_texto_con_negrita(draw, c, xc - w // 2, y, t, k == 0 or fuerte)
+                fc = cargar_fuente(t, _archivo_rol("hilo")) if (fuerte and _rol_previo is not None) else f
+                w = draw.textlength(c, font=fc)
+                if _rol_previo is not None:
+                    draw.text((xc - w // 2, y), c, fill=COLOR_NEGRITA, font=fc)
+                else:
+                    dibujar_texto_con_negrita(draw, c, xc - w // 2, y, t, k == 0 or fuerte)
                 y += paso_y
             y += hueco
         y_max = max(y_max, y)
+    globals()["ROL"] = _rol_previo
     return y_max - y_top
 
 
@@ -749,13 +817,17 @@ LEGIBLES = [transformacion_0_tension, transformacion_1_fragmentacion,
 PROB_RESONANCIA = 0.2
 ESPACIO_VERSOS = 34
 
-def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None):
+def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None,
+                    eco_fijo=None, formas=None, resonancia=None):
     """Devuelve (imagen, info) con info = dict(eco, puente, modo, versos)."""
     from estrofa import eco_poetico
     rng = rng or random.Random()
     recientes = [e.lower() for e in estado.get("ecos", [])]
-    eco, puente, modo = eco_poetico(texto, frases, recientes, rng,
-                                    estado.get("puentes", [])[-6:])
+    if eco_fijo:
+        eco, puente, modo = eco_fijo
+    else:
+        eco, puente, modo = eco_poetico(texto, frases, recientes, rng,
+                                        estado.get("puentes", [])[-6:])
     ENFASIS.clear()
     if puente:
         ENFASIS.add(puente)
@@ -775,20 +847,25 @@ def generar_estrofa(texto, frases, estado, ancho=ANCHO, registro=None, rng=None)
                     and not (f is transformacion_7_cascada_diagonal and len(frase.split()) > 9)]
         return rng.choice(opciones)
 
+    global ROL
     y = 20
     semilla = rng.randrange(10**6)
-    f1 = elegir_forma(texto, None)
+    f1 = formas[0] if formas else elegir_forma(texto, None)
+    ROL = "llamada"
     y += f1(draw, texto, ancho // 2, y, ancho, semilla, img=img) + ESPACIO_VERSOS
-    f2 = elegir_forma(eco, f1)
+    f2 = formas[1] if formas else elegir_forma(eco, f1)
+    ROL = "eco"
     y += f2(draw, eco, ancho // 2, y, ancho, semilla + 1, img=img)
     versos = [texto, eco]
-    if puente and rng.random() < PROB_RESONANCIA:
+    if puente and (rng.random() < PROB_RESONANCIA if resonancia is None else resonancia):
         palabra = next((p for p in texto.split() if _es_enfasis(p)), None)
         if palabra:
             palabra = palabra.strip(",.;:!?¡¿")
             y += ESPACIO_VERSOS
+            ROL = "letras"
             y += transformacion_10_escalera_letras(draw, palabra, ancho // 2, y, ancho, semilla + 2, img=img)
             versos.append(palabra)
+    ROL = None
     ENFASIS.clear()
     alto = min(y + 20, img.height)
     img = img.crop((0, 0, ancho, alto))
