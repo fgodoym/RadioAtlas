@@ -41,9 +41,8 @@ if systemctl list-unit-files transmisor.service >/dev/null 2>&1; then
         sed -i 's/card 0$/card Headphones/' "$A"
     fi
 fi
-echo "== escritura a la SD cada ~5 s"
-install -m 644 sysctl-escritura.conf /etc/sysctl.d/90-radioatlas-escritura.conf
-sysctl -q -p /etc/sysctl.d/90-radioatlas-escritura.conf
+# 28/11: escritura a la SD con los valores normales del sistema (~30 s); se quitó el ajuste a 5 s
+rm -f /etc/sysctl.d/90-radioatlas-escritura.conf
 echo "== servicios: reiniciar siempre, nunca rendirse"
 for u in transmisor radioatlas-display radioatlas-receptor radioatlas-display-receptor; do
     if systemctl list-unit-files "$u.service" --no-legend | grep -q .; then
