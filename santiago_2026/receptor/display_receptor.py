@@ -297,13 +297,37 @@ class BerenguerBuilder:
 
 # ── Render helpers ──────────────────────────────────────────────────────────────
 
-def wrap_line(line, cols):
-    """Parte una línea larga en segmentos de 'cols' caracteres."""
-    out = []
-    while len(line) > cols:
-        out.append(line[:cols])
-        line = line[cols:]
+_wrap_cache = {}
+
+def wrap_line(line, cols, font=None, maxw=None):
+    """Parte una línea larga. Con font+maxw corta por ancho real en píxeles
+    (27/11: la fuente interna es proporcional; cortar por 'cols' caracteres
+    dejaba el texto sin usar todo el ancho). Resultado en caché por línea."""
+    if font is None or maxw is None:
+        out = []
+        while len(line) > cols:
+            out.append(line[:cols])
+            line = line[cols:]
+        out.append(line)
+        return out
+    hit = _wrap_cache.get(line)
+    if hit is not None:
+        return hit
+    clave, out = line, []
+    while font.size(line)[0] > maxw and len(line) > 1:
+        lo, hi = 1, len(line)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.size(line[:mid])[0] <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(line[:lo])
+        line = line[lo:]
     out.append(line)
+    if len(_wrap_cache) > 3000:
+        _wrap_cache.clear()
+    _wrap_cache[clave] = out
     return out
 
 
@@ -312,8 +336,9 @@ def render_terminal(screen, font, S, cols, rows, ch, cw, cursor_on, now):
     # Envolver líneas largas — solo las últimas 'rows' (27/11: antes envolvía
     # el log entero en cada cuadro, ~45 ms con 12 000 líneas en la Pi 3)
     wrapped = []
+    maxw = screen.get_width() - 8 - cw      # margen para el cursor █
     for line in S.log_lines[-rows:]:
-        wrapped.extend(wrap_line(line, cols))
+        wrapped.extend(wrap_line(line, cols, font, maxw))
 
     next_est = estimate_next()
     if next_est:
@@ -344,7 +369,7 @@ def render_berenguer(screen, font, S, builder, cols, rows, ch, cursor_on):
     # Cabecera: últimas líneas del log antes del bloque
     log_wrap = []
     for line in S.log_lines[-header_n:]:
-        log_wrap.extend(wrap_line(line, cols))
+        log_wrap.extend(wrap_line(line, cols, font, screen.get_width() - 8))
     header_lines = log_wrap[-header_n:]
 
     y = 4

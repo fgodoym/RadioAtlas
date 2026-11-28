@@ -87,6 +87,31 @@ def read_log(n):
             _log_lines = ["esperando transmisor..."]
     return _log_lines[-n:]
 
+_wrap_cache = {}
+
+def wrap_px(font, line, maxw):
+    """Parte una línea por ancho real en píxeles (27/11: la fuente interna es
+    proporcional; cortar por número de caracteres no usaba todo el ancho)."""
+    hit = _wrap_cache.get(line)
+    if hit is not None:
+        return hit
+    clave, out = line, []
+    while font.size(line)[0] > maxw and len(line) > 1:
+        lo, hi = 1, len(line)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.size(line[:mid])[0] <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(line[:lo])
+        line = line[lo:]
+    out.append(line)
+    if len(_wrap_cache) > 3000:
+        _wrap_cache.clear()
+    _wrap_cache[clave] = out
+    return out
+
 # ── PIL fallback ───────────────────────────────────────────────────────────────
 def image_to_ascii(path, cols, rows):
     try:
@@ -295,13 +320,11 @@ def main():
             # ── TERMINAL ──────────────────────────────────────────────────────
             # Wrap líneas largas en vez de cortarlas
             wrapped = []
+            maxw = W - 8 - cw                 # margen para el cursor █
             for line in _log_lines[-rows:]:   # 27/11: solo lo visible
                 if not line:
                     continue
-                while len(line) > cols:
-                    wrapped.append(line[:cols])
-                    line = line[cols:]
-                wrapped.append(line)
+                wrapped.extend(wrap_px(F, line, maxw))
             visible = wrapped[-rows:]
             y = 4
             for i, line in enumerate(visible):
