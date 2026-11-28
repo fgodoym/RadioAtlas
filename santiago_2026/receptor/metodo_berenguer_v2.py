@@ -757,15 +757,32 @@ def generar_segmento_secuencial(frases, indice_frase=0, offset=0,
 
 
 def cargar_o_crear_estado_poema(ruta_estado="estado_poema.json"):
-    if os.path.exists(ruta_estado):
-        with open(ruta_estado) as f:
-            return json.load(f)
+    # 27/11: tolerante a cortes de luz — si el archivo quedó vacío o a medias,
+    # usar la copia anterior (.bak) en vez de caerse en cada arranque.
+    for ruta in (ruta_estado, ruta_estado + ".bak"):
+        try:
+            with open(ruta) as f:
+                estado = json.load(f)
+            if isinstance(estado, dict):
+                return estado
+        except (OSError, ValueError):
+            pass
     return {"indice_frase": 0, "offset": 0}
 
 
 def guardar_estado_poema(estado, ruta_estado="estado_poema.json"):
-    with open(ruta_estado, "w") as f:
+    # 27/11: escritura atómica (tmp + fsync + replace) y copia .bak de la anterior.
+    tmp = ruta_estado + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(estado, f)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(ruta_estado):
+        try:
+            os.replace(ruta_estado, ruta_estado + ".bak")
+        except OSError:
+            pass
+    os.replace(tmp, ruta_estado)
 
 
 # ============================================================

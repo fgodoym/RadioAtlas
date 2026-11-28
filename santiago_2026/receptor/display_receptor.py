@@ -52,7 +52,7 @@ LOG_IDLE_SECS    = 20       # segundos sin actividad → entra en ASCII art
 LOG_TAIL_BYTES   = 64_000   # al arrancar, historia = últimos 64 KB del log
 LOG_MAX_LINES    = 400      # líneas guardadas en memoria (en pantalla caben ~53)
 
-ASCII_BUILD_SECS = 120.0    # segundos para revelar imagen ASCII
+ASCII_BUILD_SECS = 80.0     # segundos para revelar imagen ASCII (27/11: 120→80, parejo con el emisor)
 ASCII_HOLD_SECS  = 60       # hold imagen completa antes de volver al terminal
 ASCII_ROWS       = 68
 ASCII_COLS       = 75

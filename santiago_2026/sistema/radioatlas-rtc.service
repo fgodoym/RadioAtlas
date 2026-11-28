@@ -1,0 +1,14 @@
+[Unit]
+Description=RadioAtlas: hora del RTC DS3231 al arrancar
+DefaultDependencies=no
+After=dev-rtc0.device
+Wants=dev-rtc0.device
+Before=time-sync.target sysinit.target
+ConditionPathExists=/dev/rtc0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/radioatlas-rtc.sh leer
+
+[Install]
+WantedBy=sysinit.target

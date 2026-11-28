@@ -73,16 +73,33 @@ def cargar_frases(ruta=FRASES_ARCHIVO):
 
 
 def cargar_estado():
+    # 27/11: tolerante a cortes de luz — si el archivo quedó vacío o a medias,
+    # usar la copia anterior (.bak) en vez de caerse en cada arranque.
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    if os.path.exists(ESTADO_ARCHIVO):
-        with open(ESTADO_ARCHIVO) as f:
-            return json.load(f)
+    for ruta in (ESTADO_ARCHIVO, ESTADO_ARCHIVO + ".bak"):
+        try:
+            with open(ruta) as f:
+                estado = json.load(f)
+            if isinstance(estado, dict) and "indice_frase" in estado and "envio" in estado:
+                return estado
+        except (OSError, ValueError):
+            pass
     return {"indice_frase": 0, "envio": 0}
 
 
 def guardar_estado(estado):
-    with open(ESTADO_ARCHIVO, "w") as f:
+    # 27/11: escritura atómica (tmp + fsync + replace) y copia .bak de la anterior.
+    tmp = ESTADO_ARCHIVO + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(estado, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(ESTADO_ARCHIVO):
+        try:
+            os.replace(ESTADO_ARCHIVO, ESTADO_ARCHIVO + ".bak")
+        except OSError:
+            pass
+    os.replace(tmp, ESTADO_ARCHIVO)
 
 
 # =====================================================================
@@ -254,11 +271,28 @@ def reproducir(audio: np.ndarray, ruta_wav: str):
     if not reproductor:
         raise RuntimeError("No se encontró paplay ni aplay.")
     print(f"[Audio] Reproduciendo con {reproductor} ({len(audio)/FS:.1f}s)")
-    subprocess.run([reproductor, ruta_wav], check=True)
+    # 27/11: tope de tiempo — si la salida de audio se cuelga, el error hace que
+    # systemd reinicie el transmisor en vez de quedar esperando para siempre.
+    subprocess.run([reproductor, ruta_wav], check=True, timeout=len(audio) / FS + 30)
+
+
+# 27/11: el receptor captura como máximo 17 s → ~75 bytes de texto. Margen: 72.
+MAX_BYTES_TEXTO = 72
+
+def recortar_a_bytes(texto: str, maximo: int = MAX_BYTES_TEXTO) -> str:
+    """Recorta en el último espacio antes de 'maximo' bytes UTF-8 (las derivas
+    pueden armar frases más largas que las del texto base)."""
+    if len(texto.encode("utf-8")) <= maximo:
+        return texto
+    corto = texto.encode("utf-8")[:maximo].decode("utf-8", errors="ignore")
+    if " " in corto:
+        corto = corto[: corto.rfind(" ")]
+    return corto.rstrip(" ,;:")
 
 
 def enviar_frase(texto: str, numero: int, tipo: str = "LITERAL"):
     """Codifica y envía una frase como audio FSK."""
+    texto = recortar_a_bytes(texto)
     print(f"\n[ENVÍO #{numero}] [{tipo}] '{texto[:60]}{'...' if len(texto)>60 else ''}'")
     audio = texto_a_audio(texto)
     duracion = len(audio) / FS
@@ -272,16 +306,36 @@ def enviar_frase(texto: str, numero: int, tipo: str = "LITERAL"):
 # =====================================================================
 # VENTANA HORARIA
 # =====================================================================
+HORARIO_ARCHIVO = "/home/qzzk/horario_radioatlas.conf"
+
+def _horario():
+    """27/11: INICIO/FIN desde HORARIO_ARCHIVO (se relee siempre: se puede
+    cambiar sin reiniciar). Si falta o está mal, usa HORA_INICIO/HORA_FIN."""
+    try:
+        conf = {}
+        with open(HORARIO_ARCHIVO) as f:
+            for l in f:
+                if "=" in l and not l.lstrip().startswith("#"):
+                    k, v = l.split("=", 1)
+                    conf[k.strip().upper()] = v.strip()
+        return (datetime.strptime(conf["INICIO"], "%H:%M").time(),
+                datetime.strptime(conf["FIN"], "%H:%M").time())
+    except Exception:
+        return HORA_INICIO, HORA_FIN
+
+
 def dentro_de_ventana():
+    ini, fin = _horario()
     ahora = datetime.now().time()
-    return HORA_INICIO <= ahora <= HORA_FIN
+    return ini <= ahora <= fin
 
 
 def esperar_ventana():
     if dentro_de_ventana():
         return
+    ini, fin = _horario()
     print(f"[{datetime.now().strftime('%H:%M')}] Fuera de ventana "
-          f"({HORA_INICIO.strftime('%H:%M')}–{HORA_FIN.strftime('%H:%M')}). Esperando...")
+          f"({ini.strftime('%H:%M')}–{fin.strftime('%H:%M')}). Esperando...", flush=True)
     while not dentro_de_ventana():
         time.sleep(30)
 

@@ -618,11 +618,35 @@ def conectar_impresora():
     return Usb(IMPRESORA_VENDOR_ID, IMPRESORA_PRODUCT_ID, **kwargs)
 
 
+HORARIO_ARCHIVO = "/home/qzzk/horario_radioatlas.conf"
+
+def en_horario():
+    """27/11: horario de sala (INICIO=HH:MM / FIN=HH:MM en HORARIO_ARCHIVO,
+    se relee en cada llamada: se puede cambiar sin reiniciar). Si el archivo
+    falta o está mal, se considera abierto (mejor imprimir que no imprimir)."""
+    try:
+        conf = {}
+        with open(HORARIO_ARCHIVO) as f:
+            for l in f:
+                if '=' in l and not l.lstrip().startswith('#'):
+                    k, v = l.split('=', 1)
+                    conf[k.strip().upper()] = v.strip()
+        ini = datetime.strptime(conf['INICIO'], '%H:%M').time()
+        fin = datetime.strptime(conf['FIN'], '%H:%M').time()
+        ahora = datetime.now().time()
+        return ini <= ahora <= fin
+    except Exception:
+        return True
+
+
 def imprimir(imagen):
     # 27/11: la impresora a veces se desconecta y re-enumera por USB al abrirla
     # (dmesg: USB disconnect + new device en el mismo segundo) → reintentar.
     if not IMPRIMIR_AUTOMATICAMENTE:
         log("IMPRESIÓN", "Omitida.")
+        return
+    if not en_horario():
+        log("IMPRESIÓN", "Omitida: fuera del horario de sala.")
         return
     for intento in range(1, 4):
         if _imprimir_una_vez(imagen, intento):
