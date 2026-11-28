@@ -16,6 +16,7 @@ if /usr/local/bin/radioatlas-horario.sh 10; then
         pkill -CONT -f "$APP"; sleep 1; pkill -TERM -f "$APP"
         echo "$(date '+%F %T') pantalla encendida (horario)" >> /tmp/radioatlas_vigia.log
     fi
+    pkill -CONT -f "$APP"        # siempre: nunca dejar la app pausada en horario
 else
     if encendida; then
         xrandr --output HDMI-1 --off

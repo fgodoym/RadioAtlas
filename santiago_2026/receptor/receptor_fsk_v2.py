@@ -632,6 +632,10 @@ def en_horario():
                     k, v = l.split('=', 1)
                     conf[k.strip().upper()] = v.strip()
         hoy = datetime.now().strftime('%Y-%m-%d')   # excepciones: FIN_AAAA-MM-DD
+        dia = ("lun", "mar", "mie", "jue", "vie", "sab", "dom")[datetime.now().weekday()]
+        if dia in conf.get('CERRADO_DIAS', '').replace(' ', '').split(',') or \
+           hoy in conf.get('CERRADO_FECHAS', '').replace(' ', '').split(','):
+            return False                              # día cerrado
         ini = datetime.strptime(conf.get(f'INICIO_{hoy}', conf['INICIO']), '%H:%M').time()
         fin = datetime.strptime(conf.get(f'FIN_{hoy}', conf['FIN']), '%H:%M').time()
         ahora = datetime.now().time()

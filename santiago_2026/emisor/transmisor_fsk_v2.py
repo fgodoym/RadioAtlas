@@ -402,6 +402,10 @@ def _horario():
                     k, v = l.split("=", 1)
                     conf[k.strip().upper()] = v.strip()
         hoy = datetime.now().strftime("%Y-%m-%d")   # excepciones: FIN_AAAA-MM-DD
+        dia = ("lun", "mar", "mie", "jue", "vie", "sab", "dom")[datetime.now().weekday()]
+        if dia in conf.get("CERRADO_DIAS", "").replace(" ", "").split(",") or \
+           hoy in conf.get("CERRADO_FECHAS", "").replace(" ", "").split(","):
+            return None                               # día cerrado
         return (datetime.strptime(conf.get(f"INICIO_{hoy}", conf["INICIO"]), "%H:%M").time(),
                 datetime.strptime(conf.get(f"FIN_{hoy}", conf["FIN"]), "%H:%M").time())
     except Exception:
@@ -409,7 +413,10 @@ def _horario():
 
 
 def dentro_de_ventana():
-    ini, fin = _horario()
+    h = _horario()
+    if h is None:                                     # día cerrado
+        return False
+    ini, fin = h
     ahora = datetime.now().time()
     return ini <= ahora <= fin
 
@@ -417,8 +424,9 @@ def dentro_de_ventana():
 def esperar_ventana():
     if dentro_de_ventana():
         return
-    ini, fin = _horario()
-    print(f"[{datetime.now().strftime('%H:%M')}] Fuera de ventana "
+    h = _horario()
+    ini, fin = h if h else (HORA_INICIO, HORA_INICIO)
+    print(f"[{datetime.now().strftime('%H:%M')}] Fuera de ventana{' (día cerrado)' if h is None else ''} "
           f"({ini.strftime('%H:%M')}–{fin.strftime('%H:%M')}). Esperando...", flush=True)
     while not dentro_de_ventana():
         time.sleep(30)

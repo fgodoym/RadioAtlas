@@ -41,5 +41,18 @@ if systemctl list-unit-files transmisor.service >/dev/null 2>&1; then
         sed -i 's/card 0$/card Headphones/' "$A"
     fi
 fi
+echo "== servicios: reiniciar siempre, nunca rendirse"
+for u in transmisor radioatlas-display radioatlas-receptor radioatlas-display-receptor; do
+    if systemctl list-unit-files "$u.service" --no-legend | grep -q .; then
+        install -d "/etc/systemd/system/$u.service.d"
+        install -m 644 dropin-reinicio.conf "/etc/systemd/system/$u.service.d/reinicio.conf"
+    fi
+done
+if systemctl list-unit-files radioatlas-receptor.service --no-legend | grep -q .; then
+    install -m 644 dropin-esperar-zedi8.conf /etc/systemd/system/radioatlas-receptor.service.d/esperar-zedi8.conf
+fi
+echo "== sin tareas de fondo innecesarias (apt, man-db) ni autoactualización de Tailscale"
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null || true
+tailscale set --auto-update=false 2>/dev/null || true
 systemctl daemon-reload
 echo "LISTO $(hostname)"
