@@ -44,21 +44,4 @@ if systemctl is-enabled -q transmisor.service 2>/dev/null; then
         { nota "display emisor caído → start"; systemctl start radioatlas-display.service; }
 fi
 
-# ── Red (solo para acceso remoto: la obra funciona sin red) ──────────────────
-# Si no llega al router 5 min seguidos: reinicia el wifi. A los 15 min: recarga
-# el driver de la tarjeta (brcmfmac). Nunca reinicia la Pi por esto.
-CONT=/run/radioatlas_red_sin_conexion
-GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
-if [ -n "$GW" ] && ping -c1 -W3 "$GW" >/dev/null 2>&1; then
-    [ -f "$CONT" ] && nota "red recuperada (tras $(cat "$CONT") min)"
-    rm -f "$CONT"
-else
-    N=$(( $(cat "$CONT" 2>/dev/null || echo 0) + 1 )); echo "$N" > "$CONT"
-    if [ "$N" -eq 5 ] || [ "$N" -eq 30 ] || [ "$N" -eq 60 ]; then
-        nota "sin red hace ${N} min → reinicio wifi"
-        nmcli radio wifi off; sleep 3; nmcli radio wifi on
-    elif [ "$N" -eq 15 ] || [ "$N" -eq 45 ]; then
-        nota "sin red hace ${N} min → recargo driver wifi"
-        modprobe -r brcmfmac 2>/dev/null; sleep 3; modprobe brcmfmac; sleep 5; nmcli radio wifi on
-    fi
-fi
+# La red la vigila radioatlas-red.sh (2/12/2026: sin recargar driver y sin rendirse).
