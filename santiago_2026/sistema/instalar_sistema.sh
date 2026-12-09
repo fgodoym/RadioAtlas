@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 F=$(date +%Y%m%d_%H%M%S)
 echo "== scripts"
-for s in radioatlas-horario.sh radioatlas-pantalla.sh radioatlas-vigia.sh radioatlas-recortar-logs.sh radioatlas-rtc.sh; do
+for s in radioatlas-horario.sh radioatlas-pantalla.sh radioatlas-vigia.sh radioatlas-recortar-logs.sh radioatlas-rtc.sh radioatlas-red.sh; do
     install -m 755 "$s" /usr/local/bin/
 done
 [ -f /home/qzzk/horario_radioatlas.conf ] || install -m 664 -o qzzk -g qzzk horario_radioatlas.conf /home/qzzk/
@@ -56,5 +56,11 @@ fi
 echo "== sin tareas de fondo innecesarias (apt, man-db) ni autoactualización de Tailscale"
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null || true
 tailscale set --auto-update=false 2>/dev/null || true
+echo "== wifi: sin ahorro de energía y reintentos infinitos (2/12)"
+install -m 644 networkmanager-wifi.conf /etc/NetworkManager/conf.d/radioatlas-wifi.conf
+nmcli -t -f NAME,TYPE con show | while IFS=: read -r n t; do
+    [ "$t" = "802-11-wireless" ] && nmcli con modify "$n" connection.autoconnect-retries 0 802-11-wireless.powersave 2
+done
+iw dev wlan0 set power_save off 2>/dev/null || true
 systemctl daemon-reload
 echo "LISTO $(hostname)"
